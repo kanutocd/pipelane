@@ -1,6 +1,6 @@
 [package]
 name          = "pipelane"
-version       = "0.1.2"
+version       = "0.2.0"
 edition       = "2021"
 description   = "Shell-pipeline-style DSL over persistent worker threads, inspired by ko1/ractor-pipeline"
 license       = "MIT"
@@ -12,5 +12,5 @@ documentation = "https://docs.rs/pipelane"
 crossbeam-channel = "0.5"
 
 [dev-dependencies]
-rayon = "1"
+rayon      = "1"
 serde_json = "1"
