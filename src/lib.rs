@@ -107,7 +107,9 @@ where
             }
         }
         if !batch.is_empty() {
-            let _ = tx.send(batch);
+            if tx.send(batch).is_err() {
+                return; // downstream cancelled
+            }
         }
     });
     Pipelane {
