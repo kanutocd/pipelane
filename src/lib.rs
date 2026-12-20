@@ -260,6 +260,16 @@ impl<T: Send + 'static> Pipelane<T> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    fn completes_within<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = bounded(1);
+        thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("pipeline did not complete within five seconds")
+    }
 
     #[test]
     fn map_filter_reduce() {
@@ -296,39 +306,50 @@ mod tests {
 
     #[test]
     fn multi_lane_stage_panic_reaches_caller() {
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            stream(1..=32)
-                .pipe_n(4, |x| {
-                    if x == 5 {
-                        panic!("multi-lane boom");
-                    }
-                    x
-                })
-                .to_vec()
-        }));
-        assert!(result.is_err());
+        let panicked = completes_within(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                stream(1..=32)
+                    .pipe_n(4, |x| {
+                        if x == 5 {
+                            panic!("multi-lane boom");
+                        }
+                        x
+                    })
+                    .to_vec()
+            }))
+            .is_err()
+        });
+        assert!(panicked);
     }
 
     #[test]
     fn tee_branch_panic_reaches_caller() {
-        let branch: Branch<i32, i32> = Box::new(|p| p.pipe(|_| -> i32 { panic!("tee boom") }));
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            stream(1..=8).tee(vec![branch]).to_vec()
-        }));
-        assert!(result.is_err());
+        let panicked = completes_within(move || {
+            let branch: Branch<i32, i32> = Box::new(|p| p.pipe(|_| -> i32 { panic!("tee boom") }));
+            catch_unwind(AssertUnwindSafe(|| {
+                stream(1..=8).tee(vec![branch]).to_vec()
+            }))
+            .is_err()
+        });
+        assert!(panicked);
     }
 
     #[test]
     fn tee_branch_that_drops_all_items_completes() {
-        let branch: Branch<i32, i32> = Box::new(|p| p.filter_pipe_n(1, |_| false));
-        assert!(stream(1..=8).tee(vec![branch]).to_vec().is_empty());
+        let empty = completes_within(|| {
+            let branch: Branch<i32, i32> = Box::new(|p| p.filter_pipe_n(1, |_| false));
+            stream(1..=8).tee(vec![branch]).to_vec().is_empty()
+        });
+        assert!(empty);
     }
 
     #[test]
     fn tee_with_different_branch_speeds_completes() {
-        let fast: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x));
-        let slow: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
-        let mut values = stream(1..=128).tee(vec![fast, slow]).to_vec();
+        let mut values = completes_within(|| {
+            let fast: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x));
+            let slow: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
+            stream(1..=128).tee(vec![fast, slow]).to_vec()
+        });
         values.sort_unstable();
         let mut expected: Vec<_> = (1..=128).chain((1..=128).map(|x| x * 10)).collect();
         expected.sort_unstable();
@@ -337,21 +358,27 @@ mod tests {
 
     #[test]
     fn cancellation_cascades_through_multiple_stages() {
-        let values = stream(1..)
-            .pipe(|x: usize| x + 1)
-            .filter_pipe_n(2, |x| x % 2 == 0)
-            .pipe_n(2, |x| x * 2)
-            .first_n(3);
+        let values = completes_within(|| {
+            stream(1..)
+                .pipe(|x: usize| x + 1)
+                .filter_pipe_n(2, |x| x % 2 == 0)
+                .pipe_n(2, |x| x * 2)
+                .first_n(3)
+        });
         assert_eq!(values.len(), 3);
     }
 
     #[test]
     fn empty_and_slow_sources_complete() {
-        assert!(stream(std::iter::empty::<i32>())
-            .pipe(|x| x)
-            .to_vec()
-            .is_empty());
-        assert_eq!(stream(vec![1, 2, 3]).pipe_n(2, |x| x).count(), 3);
+        let empty = completes_within(|| {
+            stream(std::iter::empty::<i32>())
+                .pipe(|x| x)
+                .to_vec()
+                .is_empty()
+        });
+        let count = completes_within(|| stream(vec![1, 2, 3]).pipe_n(2, |x| x).count());
+        assert!(empty);
+        assert_eq!(count, 3);
     }
 
     #[test]
@@ -381,14 +408,16 @@ mod tests {
             x
         });
 
-        let panic = catch_unwind(AssertUnwindSafe(|| {
-            pipeline.reduce(0, |_, _| {
-                release_tx.send(()).unwrap();
-                panic!("callback boom");
-            })
-        }));
+        let finished = completes_within(move || {
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                pipeline.reduce(0, |_, _| {
+                    release_tx.send(()).unwrap();
+                    panic!("callback boom");
+                })
+            }));
+            panic.is_err() && worker_finished.load(Ordering::Acquire)
+        });
 
-        assert!(panic.is_err());
-        assert!(worker_finished.load(Ordering::Acquire));
+        assert!(finished);
     }
 }
