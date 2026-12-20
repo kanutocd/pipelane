@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.2
+
+- Added runnable pipeline examples
+
 ## 0.1.1
 
 - Ensure terminal reduction joins pipeline threads before propagating a callback panic.
