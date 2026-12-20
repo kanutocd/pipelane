@@ -1,15 +1,16 @@
-//! A sketch of `ko1/ractor-pipeline` in Rust.
+//! A synchronous pipeline DSL over persistent worker threads.
 //!
 //! Each stage is a set of persistent worker threads connected by bounded
 //! crossbeam channels. Terminal operations run in the caller's thread.
 //!
-//! ```ignore
-//! use pipelane::*;
+//! ```
+//! use pipelane::stream;
 //!
-//! // cat README.md | grep Ruby | wc -l
-//! let n = stream(BufReader::new(File::open("README.md")?).lines().map(Result::unwrap))
-//!     .filter_pipe_n(4, |l| l.contains("Ruby"))
-//!     .count();
+//! let total = stream(1..=10)
+//!     .pipe(|x| x * 2)
+//!     .filter_pipe_n(2, |x| x % 4 == 0)
+//!     .reduce(0, |sum, x| sum + x);
+//! assert_eq!(total, 60);
 //! ```
 //!
 //! Mapping to ractor-pipeline:
@@ -23,15 +24,15 @@
 //!   .reduce/.to_a/.count     -> `.reduce/.to_vec/.count`
 //!   .first(n)                -> `.first_n(n)`           cancels upstream
 //!
-//! Cancellation: dropping a `Receiver` makes the upstream `send()` fail, and
-//! each stage exits on a failed send, so the shutdown cascades upstream
-//! (the SIGPIPE-style behaviour of the Ruby version).
+//! Cancellation: dropping a downstream `Receiver` makes upstream sends fail;
+//! stages stop on failed sends, cascading cancellation toward the source.
 //!
-//! Errors: a panic in a stage closes its channels (downstream drains and
-//! ends); the terminal operation joins every thread and re-raises the panic
-//! in the caller.
+//! Panics: a panicking stage closes its channels. Downstream drains and ends;
+//! terminal operations join every pipeline thread and re-raise the first stage
+//! panic in the caller. A panic in a `reduce` callback is re-raised after the
+//! pipeline threads are joined.
 //!
-//! Not implemented: `batch:` on `stream`, and ordered multi-lane output.
+//! Multi-lane output is unordered. Batched sources are not currently provided.
 
 #![warn(missing_docs)]
 

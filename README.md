@@ -2,6 +2,8 @@
 
 A synchronous Rust pipeline DSL built on persistent worker threads and bounded channels.
 
+`pipelane` is a Rust port of the shell-pipeline DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
+
 ```toml
 [dependencies]
 pipelane = "0.1"
