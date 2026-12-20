@@ -42,6 +42,10 @@ This crate is synchronous and thread-based. It does not currently provide ordere
 
 See the [crate documentation](https://docs.rs/pipelane) for method examples and details.
 
+## Examples
+
+Run the feature tour with `cargo run --example demo`. The `multi_lane` example demonstrates unordered multi-worker stages and sorts the result before printing it.
+
 ## License
 
 Licensed under the [MIT License](LICENSE.txt).
