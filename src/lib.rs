@@ -107,9 +107,7 @@ where
             }
         }
         if !batch.is_empty() {
-            if tx.send(batch).is_err() {
-                return; // downstream cancelled
-            }
+            let _sent = tx.send(batch).is_ok(); // failure means downstream cancelled; source is done
         }
     });
     Pipelane {
