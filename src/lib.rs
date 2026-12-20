@@ -34,7 +34,7 @@
 //! Not implemented: `batch:` on `stream`, and ordered multi-lane output.
 
 use crossbeam_channel::{bounded, Receiver, Sender};
-use std::panic::resume_unwind;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -192,21 +192,43 @@ impl<T: Send + 'static> Pipelane<T> {
     // ---- terminal operations (run in the caller thread) ---------------
 
     fn finish(handles: Vec<JoinHandle<()>>) {
+        let mut first_panic = None;
         for h in handles {
             if let Err(panic) = h.join() {
-                resume_unwind(panic); // re-raise a stage panic in the caller
+                if first_panic.is_none() {
+                    first_panic = Some(panic);
+                }
             }
+        }
+        if let Some(panic) = first_panic {
+            resume_unwind(panic); // re-raise the first stage panic after joining every thread
         }
     }
 
+    /// Fold every output into an accumulator, then join all pipeline threads.
     pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
         let Pipelane { rx, handles } = self;
-        let mut acc = init;
-        for x in rx {
-            acc = f(acc, x);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut acc = init;
+            for x in rx.iter() {
+                acc = f(acc, x);
+            }
+            acc
+        }));
+        drop(rx); // close the pipeline before joining after a callback panic
+
+        match result {
+            Ok(acc) => {
+                Self::finish(handles);
+                acc
+            }
+            Err(panic) => {
+                // The callback panic is the primary failure. Join every worker
+                // before resuming it; a simultaneous worker panic is secondary.
+                let _ = catch_unwind(AssertUnwindSafe(|| Self::finish(handles)));
+                resume_unwind(panic)
+            }
         }
-        Self::finish(handles);
-        acc
     }
 
     pub fn for_each(self, mut f: impl FnMut(T)) {
@@ -237,6 +259,7 @@ impl<T: Send + 'static> Pipelane<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn map_filter_reduce() {
@@ -282,5 +305,30 @@ mod tests {
                 x
             })
             .to_vec();
+    }
+
+    #[test]
+    fn reduce_callback_panic_joins_pipeline_threads() {
+        let (release_tx, release_rx) = bounded(0);
+        let worker_finished = Arc::new(AtomicBool::new(false));
+        let worker_finished_in_stage = Arc::clone(&worker_finished);
+
+        let pipeline = stream(1..=2).pipe(move |x| {
+            if x == 2 {
+                release_rx.recv().unwrap();
+                worker_finished_in_stage.store(true, Ordering::Release);
+            }
+            x
+        });
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            pipeline.reduce(0, |_, _| {
+                release_tx.send(()).unwrap();
+                panic!("callback boom");
+            })
+        }));
+
+        assert!(panic.is_err());
+        assert!(worker_finished.load(Ordering::Acquire));
     }
 }
