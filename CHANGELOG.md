@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `stream_batched(iter, batch_size)` to group source items in bounded-channel messages.
+
 ## 0.1.2
 
 - Added runnable pipeline examples

@@ -32,11 +32,12 @@
 //! panic in the caller. A panic in a `reduce` callback is re-raised after the
 //! pipeline threads are joined.
 //!
-//! Multi-lane output is unordered. Batched sources are not currently provided.
+//! Multi-lane output is unordered. [`stream_batched`] can group source values
+//! into bounded-channel messages while stage closures still receive one value.
 
 #![warn(missing_docs)]
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{bounded, Receiver};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -49,7 +50,8 @@ const CAP: usize = 64;
 /// Pipelines are normally created with [`stream`] and consumed with a terminal
 /// method such as [`Pipelane::to_vec`].
 pub struct Pipelane<T> {
-    rx: Receiver<T>,
+    rx: Receiver<Vec<T>>,
+    batch_size: usize,
     handles: Vec<JoinHandle<()>>,
 }
 
@@ -75,16 +77,42 @@ where
     I: IntoIterator + Send + 'static,
     I::Item: Send + 'static,
 {
+    stream_batched(src, 1)
+}
+
+/// Source stage that sends groups of values through the first bounded channel.
+/// Stage closures still receive individual values. A batch size of zero uses
+/// one, and downstream cancellation stops source iteration after a failed send.
+///
+/// ```
+/// use pipelane::stream_batched;
+/// assert_eq!(stream_batched(1..=5, 2).to_vec(), vec![1, 2, 3, 4, 5]);
+/// ```
+pub fn stream_batched<I>(src: I, batch_size: usize) -> Pipelane<I::Item>
+where
+    I: IntoIterator + Send + 'static,
+    I::Item: Send + 'static,
+{
+    let batch_size = batch_size.max(1);
     let (tx, rx) = bounded(CAP);
     let h = thread::spawn(move || {
+        let mut batch = Vec::with_capacity(batch_size);
         for item in src {
-            if tx.send(item).is_err() {
-                break; // downstream cancelled
+            batch.push(item);
+            if batch.len() == batch_size {
+                if tx.send(std::mem::take(&mut batch)).is_err() {
+                    break; // downstream cancelled
+                }
+                batch = Vec::with_capacity(batch_size);
             }
+        }
+        if !batch.is_empty() {
+            let _ = tx.send(batch);
         }
     });
     Pipelane {
         rx,
+        batch_size,
         handles: vec![h],
     }
 }
@@ -95,25 +123,58 @@ impl<T: Send + 'static> Pipelane<T> {
     fn stage<U, F>(self, lanes: usize, work: F) -> Pipelane<U>
     where
         U: Send + 'static,
-        F: Fn(T, &Sender<U>) -> bool + Send + Sync + 'static,
+        F: Fn(T, &mut dyn FnMut(U) -> bool) -> bool + Send + Sync + 'static,
     {
         // Destructure so our own `rx` is dropped at the end of this fn;
         // otherwise upstream would never see the channel close.
-        let Pipelane { rx, mut handles } = self;
+        let Pipelane {
+            rx,
+            batch_size,
+            mut handles,
+        } = self;
         let (tx, out) = bounded(CAP);
         let work = Arc::new(work);
 
         for _ in 0..lanes.max(1) {
             let (rx, tx, work) = (rx.clone(), tx.clone(), Arc::clone(&work));
             handles.push(thread::spawn(move || {
-                for item in rx {
-                    if !work(item, &tx) {
+                for input_batch in rx {
+                    let mut output_batch = Vec::with_capacity(batch_size);
+                    let mut cancelled = false;
+                    for item in input_batch {
+                        let mut emit = |value| {
+                            output_batch.push(value);
+                            if output_batch.len() == batch_size {
+                                let full_batch = std::mem::take(&mut output_batch);
+                                if tx.send(full_batch).is_err() {
+                                    cancelled = true;
+                                    return false;
+                                }
+                            }
+                            true
+                        };
+                        if !work(item, &mut emit) {
+                            cancelled = true;
+                            break;
+                        }
+                        if cancelled {
+                            break;
+                        }
+                    }
+                    if !output_batch.is_empty() && tx.send(output_batch).is_err() {
+                        break;
+                    }
+                    if cancelled {
                         break;
                     }
                 }
             }));
         }
-        Pipelane { rx: out, handles }
+        Pipelane {
+            rx: out,
+            batch_size,
+            handles,
+        }
     }
 
     // ---- stages ------------------------------------------------------
@@ -146,7 +207,7 @@ impl<T: Send + 'static> Pipelane<T> {
         U: Send + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
-        self.stage(lanes, move |x, tx| tx.send(f(x)).is_ok())
+        self.stage(lanes, move |x, emit| emit(f(x)))
     }
 
     /// Keep values matching `pred`, forwarding the original value.
@@ -160,7 +221,7 @@ impl<T: Send + 'static> Pipelane<T> {
     where
         F: Fn(&T) -> bool + Send + Sync + 'static,
     {
-        self.stage(lanes, move |x, tx| !pred(&x) || tx.send(x).is_ok())
+        self.stage(lanes, move |x, emit| !pred(&x) || emit(x))
     }
 
     /// Map each input to zero or more output values.
@@ -176,8 +237,13 @@ impl<T: Send + 'static> Pipelane<T> {
         I: IntoIterator<Item = U>,
         F: Fn(T) -> I + Send + Sync + 'static,
     {
-        self.stage(lanes, move |x, tx| {
-            f(x).into_iter().all(|u| tx.send(u).is_ok())
+        self.stage(lanes, move |x, emit| {
+            for value in f(x) {
+                if !emit(value) {
+                    return false;
+                }
+            }
+            true
         })
     }
 
@@ -193,7 +259,11 @@ impl<T: Send + 'static> Pipelane<T> {
         T: Clone,
         U: Send + 'static,
     {
-        let Pipelane { rx, mut handles } = self;
+        let Pipelane {
+            rx,
+            batch_size,
+            mut handles,
+        } = self;
         let (out_tx, out_rx) = bounded(CAP);
         let mut branch_txs = Vec::new();
 
@@ -204,8 +274,10 @@ impl<T: Send + 'static> Pipelane<T> {
             let Pipelane {
                 rx: branch_out,
                 handles: bh,
+                ..
             } = build(Pipelane {
                 rx: brx,
+                batch_size,
                 handles: Vec::new(),
             });
             handles.extend(bh);
@@ -213,8 +285,8 @@ impl<T: Send + 'static> Pipelane<T> {
             // merge this branch's output into the shared output channel
             let out_tx = out_tx.clone();
             handles.push(thread::spawn(move || {
-                for u in branch_out {
-                    if out_tx.send(u).is_err() {
+                for output_batch in branch_out {
+                    if out_tx.send(output_batch).is_err() {
                         break;
                     }
                 }
@@ -224,9 +296,9 @@ impl<T: Send + 'static> Pipelane<T> {
 
         // broadcaster
         handles.push(thread::spawn(move || {
-            for item in rx {
+            for input_batch in rx {
                 for btx in &branch_txs {
-                    if btx.send(item.clone()).is_err() {
+                    if btx.send(input_batch.clone()).is_err() {
                         return;
                     }
                 }
@@ -235,6 +307,7 @@ impl<T: Send + 'static> Pipelane<T> {
 
         Pipelane {
             rx: out_rx,
+            batch_size,
             handles,
         }
     }
@@ -262,11 +335,13 @@ impl<T: Send + 'static> Pipelane<T> {
     /// assert_eq!(stream(vec![1, 2, 3]).reduce(0, |sum, x| sum + x), 6);
     /// ```
     pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
-        let Pipelane { rx, handles } = self;
+        let Pipelane { rx, handles, .. } = self;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut acc = init;
-            for x in rx.iter() {
-                acc = f(acc, x);
+            for batch in rx.iter() {
+                for x in batch {
+                    acc = f(acc, x);
+                }
             }
             acc
         }));
@@ -328,8 +403,8 @@ impl<T: Send + 'static> Pipelane<T> {
     /// assert_eq!(stream(1..).first_n(3), vec![1, 2, 3]);
     /// ```
     pub fn first_n(self, n: usize) -> Vec<T> {
-        let Pipelane { rx, handles } = self;
-        let out: Vec<T> = rx.iter().take(n).collect();
+        let Pipelane { rx, handles, .. } = self;
+        let out: Vec<T> = rx.iter().flatten().take(n).collect();
         drop(rx); // closes the channel -> cascade upstream
         Self::finish(handles);
         out
@@ -364,6 +439,30 @@ mod tests {
     fn first_cancels_infinite_stream() {
         let v = stream(1..).pipe(|x: u64| x * x).first_n(3);
         assert_eq!(v, vec![1, 4, 9]);
+    }
+
+    #[test]
+    fn batched_source_preserves_values_through_item_stages() {
+        let values = stream_batched(1..=10, 3)
+            .pipe(|x| x * 2)
+            .filter_pipe_n(2, |x| x % 4 == 0)
+            .to_vec();
+        let mut values = values;
+        values.sort_unstable();
+        assert_eq!(values, vec![4, 8, 12, 16, 20]);
+    }
+
+    #[test]
+    fn batched_source_with_zero_batch_size_uses_single_items() {
+        assert_eq!(stream_batched(vec![1, 2, 3], 0).to_vec(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn batched_source_handles_empty_and_infinite_inputs() {
+        let empty = completes_within(|| stream_batched(Vec::<i32>::new(), 4).count());
+        let prefix = completes_within(|| stream_batched(1.., 5).first_n(7));
+        assert_eq!(empty, 0);
+        assert_eq!(prefix, (1..=7).collect::<Vec<_>>());
     }
 
     #[test]
