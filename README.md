@@ -44,7 +44,7 @@ See the [crate documentation](https://docs.rs/pipelane) for method examples and 
 
 ## Examples
 
-Run the feature tour with `cargo run --example demo`. The `multi_lane` example demonstrates unordered multi-worker stages and sorts the result before printing it.
+Run the feature tour with `cargo run --example demo`. The `multi_lane` example demonstrates unordered multi-worker stages and sorts the result before printing it. Performance examples are `cargo run --release --example perf` and `cargo run --release --example benchmark`; benchmark timings are machine-dependent and informational.
 
 ## License
 
