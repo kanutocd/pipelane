@@ -10,3 +10,6 @@ documentation = "https://docs.rs/pipelane"
 
 [dependencies]
 crossbeam-channel = "0.5"
+
+[dev-dependencies]
+serde_json = "1"

@@ -4,6 +4,7 @@
 
 - Add `stream_batched(iter, batch_size)` to group source items in bounded-channel messages.
 - Add performance tour and repeatable benchmark examples covering batching and multi-lane work.
+- Add JSONL aggregation and reporting examples; keep the JSON parser dev-only.
 
 ## 0.1.2
 

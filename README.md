@@ -38,13 +38,13 @@ assert_eq!(total, 60);
 - `first_n` returns up to the requested count, then closes the downstream channel to cancel upstream work. This supports finite prefixes of infinite sources such as `stream(1..)`.
 - Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup; a panic in a `reduce` callback is also re-raised after workers are joined.
 
-This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output or batched sources.
+This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output.
 
 See the [crate documentation](https://docs.rs/pipelane) for method examples and details.
 
 ## Examples
 
-Run the feature tour with `cargo run --example demo`. The `multi_lane` example demonstrates unordered multi-worker stages and sorts the result before printing it. Performance examples are `cargo run --release --example perf` and `cargo run --release --example benchmark`; benchmark timings are machine-dependent and informational.
+Run the feature tour with `cargo run --example demo`. The `multi_lane` example demonstrates unordered multi-worker stages and sorts the result before printing it. Performance examples are `cargo run --release --example perf` and `cargo run --release --example benchmark`; benchmark timings are machine-dependent and informational. JSONL examples are `cargo run --release --example logstats` and `cargo run --release --example logreport -- [path]`.
 
 ## License
 
