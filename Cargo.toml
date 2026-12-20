@@ -1,0 +1,5 @@
+[package]
+name        = "pipelane"
+version     = "0.1.0"
+edition     = "2021"
+description = "Shell-pipeline-style DSL over persistent worker threads"
