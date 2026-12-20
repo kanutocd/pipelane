@@ -44,7 +44,18 @@ See the [crate documentation](https://docs.rs/pipelane) for method examples and 
 
 ## Examples
 
-Run `cargo run --example demo` for the feature tour and `cargo run --example multi_lane` for unordered multi-worker stages. Performance examples are `cargo run --release --example perf`, `cargo run --release --example benchmark`, and `RUNS=5 cargo run --release --example readme_bench`. The last mirrors the Ruby project’s README workloads and reports serial, pipelane, and Rayon timings; all timings are machine-dependent and informational. JSONL examples are `cargo run --release --example logstats` and `cargo run --release --example logreport -- examples/sample-access.jsonl` (omit the path to use generated data). `cargo run --release --example vs_rayon` compares similar map workloads with Rayon; it includes Rayon pool reuse in the timings, so interpret results in light of the different execution models.
+| File/path | What it is | Command |
+| --- | --- | --- |
+| `examples/demo.rs` | Feature tour: map, filter, `tee`, flattening, and early cancellation | `cargo run --example demo` |
+| `examples/multi_lane.rs` | Unordered multi-worker stages | `cargo run --example multi_lane` |
+| `examples/perf.rs` | CPU scaling, Mandelbrot rows, load balancing, and source batching | `cargo run --release --example perf` |
+| `examples/benchmark.rs` | Repeated filter benchmark across serial, per-item, and batched sources | `cargo run --release --example benchmark` |
+| `examples/readme_bench.rs` | Ruby benchmark workload counterpart; reports serial, pipelane, and Rayon timings | `RUNS=5 cargo run --release --example readme_bench` |
+| `examples/logstats.rs` | Compare serial, chunked, and batched JSONL aggregation | `cargo run --release --example logstats` |
+| `examples/logreport.rs` | Report generated JSONL or a supplied file | `cargo run --release --example logreport -- examples/sample-access.jsonl` |
+| `examples/vs_rayon.rs` | Compare map workloads with Rayon; Rayon pool reuse is included in its timings | `cargo run --release --example vs_rayon` |
+
+Benchmark timings are machine-dependent and informational.
 
 ## License
 
