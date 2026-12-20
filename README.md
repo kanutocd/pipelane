@@ -1,5 +1,8 @@
 # pipelane
 
+[![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/pipelane/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/pipelane/actions/workflows/ci.yml) [![Crates.io License](https://img.shields.io/crates/l/pipelane.svg)](https://crates.io/crates/pipelane) [![Docs.rs](https://docs.rs/pipelane/badge.svg)](https://docs.rs/pipelane) [![Crates.io](https://img.shields.io/crates/v/pipelane?label=pipelane&logo=rust&color=39683)](https://crates.io/crates/pipelane)
+
+
 A synchronous Rust pipeline DSL built on persistent worker threads and bounded channels.
 
 `pipelane` is a Rust port of the shell-pipeline DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
