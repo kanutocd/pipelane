@@ -44,7 +44,7 @@ See the [crate documentation](https://docs.rs/pipelane) for method examples and 
 
 ## Examples
 
-Run `cargo run --example demo` for the feature tour and `cargo run --example multi_lane` for unordered multi-worker stages. Performance examples are `cargo run --release --example perf` and `cargo run --release --example benchmark`; timings are machine-dependent and informational. JSONL examples are `cargo run --release --example logstats` and `cargo run --release --example logreport -- examples/sample-access.jsonl` (omit the path to use generated data). `cargo run --release --example vs_rayon` compares similar map workloads with Rayon; it includes Rayon pool reuse in the timings, so interpret results in light of the different execution models.
+Run `cargo run --example demo` for the feature tour and `cargo run --example multi_lane` for unordered multi-worker stages. Performance examples are `cargo run --release --example perf`, `cargo run --release --example benchmark`, and `RUNS=5 cargo run --release --example readme_bench`. The last mirrors the Ruby project’s README workloads and reports serial, pipelane, and Rayon timings; all timings are machine-dependent and informational. JSONL examples are `cargo run --release --example logstats` and `cargo run --release --example logreport -- examples/sample-access.jsonl` (omit the path to use generated data). `cargo run --release --example vs_rayon` compares similar map workloads with Rayon; it includes Rayon pool reuse in the timings, so interpret results in light of the different execution models.
 
 ## License
 
