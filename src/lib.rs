@@ -33,6 +33,8 @@
 //!
 //! Not implemented: `batch:` on `stream`, and ordered multi-lane output.
 
+#![warn(missing_docs)]
+
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -41,16 +43,32 @@ use std::thread::{self, JoinHandle};
 /// Channel capacity between stages (backpressure).
 const CAP: usize = 64;
 
+/// A pipeline receiver and the worker threads that produce its values.
+///
+/// Pipelines are normally created with [`stream`] and consumed with a terminal
+/// method such as [`Pipelane::to_vec`].
 pub struct Pipelane<T> {
     rx: Receiver<T>,
     handles: Vec<JoinHandle<()>>,
 }
 
-/// A branch for `tee`: takes the broadcast pipeline, returns a pipeline.
+/// A branch for [`Pipelane::tee`], taking its broadcast pipeline and returning
+/// a pipeline whose output is merged with the other branches.
+///
+/// ```
+/// use pipelane::{stream, Branch};
+/// let branch: Branch<i32, i32> = Box::new(|pipeline| pipeline.pipe(|x| x + 1));
+/// assert_eq!(stream(vec![1]).tee(vec![branch]).to_vec(), vec![2]);
+/// ```
 pub type Branch<T, U> = Box<dyn FnOnce(Pipelane<T>) -> Pipelane<U>>;
 
 /// Source stage. Works with infinite iterators (`stream(1..)`), because the
 /// feeder stops as soon as downstream closes.
+///
+/// ```
+/// use pipelane::stream;
+/// assert_eq!(stream(vec![1, 2, 3]).to_vec(), vec![1, 2, 3]);
+/// ```
 pub fn stream<I>(src: I) -> Pipelane<I::Item>
 where
     I: IntoIterator + Send + 'static,
@@ -99,7 +117,12 @@ impl<T: Send + 'static> Pipelane<T> {
 
     // ---- stages ------------------------------------------------------
 
-    /// map, 1 persistent worker (order preserved)
+    /// Map values with one persistent worker, preserving input order.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2]).pipe(|x| x * 2).to_vec(), vec![2, 4]);
+    /// ```
     pub fn pipe<U, F>(self, f: F) -> Pipelane<U>
     where
         U: Send + 'static,
@@ -108,7 +131,15 @@ impl<T: Send + 'static> Pipelane<T> {
         self.pipe_n(1, f)
     }
 
-    /// map, n workers, demand-driven, unordered
+    /// Map values with `lanes` demand-driven workers; output order is not
+    /// preserved when more than one lane is used. Zero lanes uses one worker.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let mut values = stream(vec![1, 2]).pipe_n(2, |x| x * 2).to_vec();
+    /// values.sort_unstable();
+    /// assert_eq!(values, vec![2, 4]);
+    /// ```
     pub fn pipe_n<U, F>(self, lanes: usize, f: F) -> Pipelane<U>
     where
         U: Send + 'static,
@@ -117,7 +148,13 @@ impl<T: Send + 'static> Pipelane<T> {
         self.stage(lanes, move |x, tx| tx.send(f(x)).is_ok())
     }
 
-    /// filter, n workers (forwards the original element)
+    /// Keep values matching `pred`, forwarding the original value.
+    /// Zero lanes uses one worker; multiple lanes may reorder output.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2, 3]).filter_pipe_n(1, |x| x % 2 == 1).to_vec(), vec![1, 3]);
+    /// ```
     pub fn filter_pipe_n<F>(self, lanes: usize, pred: F) -> Pipelane<T>
     where
         F: Fn(&T) -> bool + Send + Sync + 'static,
@@ -125,7 +162,13 @@ impl<T: Send + 'static> Pipelane<T> {
         self.stage(lanes, move |x, tx| !pred(&x) || tx.send(x).is_ok())
     }
 
-    /// flat_map: 1 input -> N outputs
+    /// Map each input to zero or more output values.
+    /// Zero lanes uses one worker; multiple lanes may reorder output.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2]).flat_pipe_n(1, |x| vec![x, x]).count(), 4);
+    /// ```
     pub fn flat_pipe_n<U, I, F>(self, lanes: usize, f: F) -> Pipelane<U>
     where
         U: Send + 'static,
@@ -138,6 +181,12 @@ impl<T: Send + 'static> Pipelane<T> {
     }
 
     /// Broadcast each element to every branch; outputs are merged (unordered).
+    ///
+    /// ```
+    /// use pipelane::{stream, Branch};
+    /// let branch: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 2));
+    /// assert_eq!(stream(vec![2, 3]).tee(vec![branch]).to_vec(), vec![4, 6]);
+    /// ```
     pub fn tee<U>(self, branches: Vec<Branch<T, U>>) -> Pipelane<U>
     where
         T: Clone,
@@ -206,6 +255,11 @@ impl<T: Send + 'static> Pipelane<T> {
     }
 
     /// Fold every output into an accumulator, then join all pipeline threads.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2, 3]).reduce(0, |sum, x| sum + x), 6);
+    /// ```
     pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
         let Pipelane { rx, handles } = self;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -231,10 +285,24 @@ impl<T: Send + 'static> Pipelane<T> {
         }
     }
 
+    /// Run `f` once for each output, then join all pipeline threads.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let mut values = Vec::new();
+    /// stream(vec![1, 2]).for_each(|x| values.push(x));
+    /// assert_eq!(values, vec![1, 2]);
+    /// ```
     pub fn for_each(self, mut f: impl FnMut(T)) {
         self.reduce((), |_, x| f(x))
     }
 
+    /// Collect all outputs into a vector, then join all pipeline threads.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2]).to_vec(), vec![1, 2]);
+    /// ```
     pub fn to_vec(self) -> Vec<T> {
         self.reduce(Vec::new(), |mut v, x| {
             v.push(x);
@@ -242,11 +310,22 @@ impl<T: Send + 'static> Pipelane<T> {
         })
     }
 
+    /// Count all outputs, then join all pipeline threads.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2, 3]).count(), 3);
+    /// ```
     pub fn count(self) -> usize {
         self.reduce(0, |n, _| n + 1)
     }
 
     /// Take n elements, then cancel the rest of the pipeline.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(1..).first_n(3), vec![1, 2, 3]);
+    /// ```
     pub fn first_n(self, n: usize) -> Vec<T> {
         let Pipelane { rx, handles } = self;
         let out: Vec<T> = rx.iter().take(n).collect();
