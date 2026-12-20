@@ -10,12 +10,11 @@ on:
         description: "Release tag to publish, for example v0.1.0"
         required: true
         type: string
-
 permissions:
   contents: read
 
 concurrency:
-  group: crates-io-release-${{ inputs.release_tag || github.ref }}
+  group: crates-io-release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
