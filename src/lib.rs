@@ -1,5 +1,237 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! A sketch of `ko1/ractor-pipeline` in Rust.
+//!
+//! Each stage is a set of persistent worker threads connected by bounded
+//! crossbeam channels. Terminal operations run in the caller's thread.
+//!
+//! ```ignore
+//! use pipelane::*;
+//!
+//! // cat README.md | grep Ruby | wc -l
+//! let n = stream(BufReader::new(File::open("README.md")?).lines().map(Result::unwrap))
+//!     .filter_pipe_n(4, |l| l.contains("Ruby"))
+//!     .count();
+//! ```
+//!
+//! Mapping to ractor-pipeline:
+//!   stream(src)              -> `stream(iter)`          feeder thread
+//!   .pipe { }                -> `.pipe(f)`              1 worker
+//!   .pipe(lanes: n) { }      -> `.pipe_n(n, f)`         n workers sharing one MPMC
+//!                                                        receiver = demand-driven pull
+//!   .filter_pipe { }         -> `.filter_pipe_n(n, p)`
+//!   .flat_pipe { }           -> `.flat_pipe_n(n, f)`
+//!   .tee(a, b)               -> `.tee(vec![a, b])`      broadcast, merged output
+//!   .reduce/.to_a/.count     -> `.reduce/.to_vec/.count`
+//!   .first(n)                -> `.first_n(n)`           cancels upstream
+//!
+//! Cancellation: dropping a `Receiver` makes the upstream `send()` fail, and
+//! each stage exits on a failed send, so the shutdown cascades upstream
+//! (the SIGPIPE-style behaviour of the Ruby version).
+//!
+//! Errors: a panic in a stage closes its channels (downstream drains and
+//! ends); the terminal operation joins every thread and re-raises the panic
+//! in the caller.
+//!
+//! Not implemented: `batch:` on `stream`, and ordered multi-lane output.
+
+use crossbeam_channel::{bounded, Receiver, Sender};
+use std::panic::resume_unwind;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+/// Channel capacity between stages (backpressure).
+const CAP: usize = 64;
+
+pub struct Pipelane<T> {
+    rx: Receiver<T>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+/// A branch for `tee`: takes the broadcast pipeline, returns a pipeline.
+pub type Branch<T, U> = Box<dyn FnOnce(Pipelane<T>) -> Pipelane<U>>;
+
+/// Source stage. Works with infinite iterators (`stream(1..)`), because the
+/// feeder stops as soon as downstream closes.
+pub fn stream<I>(src: I) -> Pipelane<I::Item>
+where
+    I: IntoIterator + Send + 'static,
+    I::Item: Send + 'static,
+{
+    let (tx, rx) = bounded(CAP);
+    let h = thread::spawn(move || {
+        for item in src {
+            if tx.send(item).is_err() {
+                break; // downstream cancelled
+            }
+        }
+    });
+    Pipelane {
+        rx,
+        handles: vec![h],
+    }
+}
+
+impl<T: Send + 'static> Pipelane<T> {
+    /// Generic stage builder: `lanes` workers pull from one shared receiver.
+    /// `work` returns false when downstream is closed.
+    fn stage<U, F>(self, lanes: usize, work: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        F: Fn(T, &Sender<U>) -> bool + Send + Sync + 'static,
+    {
+        // Destructure so our own `rx` is dropped at the end of this fn;
+        // otherwise upstream would never see the channel close.
+        let Pipelane { rx, mut handles } = self;
+        let (tx, out) = bounded(CAP);
+        let work = Arc::new(work);
+
+        for _ in 0..lanes.max(1) {
+            let (rx, tx, work) = (rx.clone(), tx.clone(), Arc::clone(&work));
+            handles.push(thread::spawn(move || {
+                for item in rx {
+                    if !work(item, &tx) {
+                        break;
+                    }
+                }
+            }));
+        }
+        Pipelane { rx: out, handles }
+    }
+
+    // ---- stages ------------------------------------------------------
+
+    /// map, 1 persistent worker (order preserved)
+    pub fn pipe<U, F>(self, f: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        F: Fn(T) -> U + Send + Sync + 'static,
+    {
+        self.pipe_n(1, f)
+    }
+
+    /// map, n workers, demand-driven, unordered
+    pub fn pipe_n<U, F>(self, lanes: usize, f: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        F: Fn(T) -> U + Send + Sync + 'static,
+    {
+        self.stage(lanes, move |x, tx| tx.send(f(x)).is_ok())
+    }
+
+    /// filter, n workers (forwards the original element)
+    pub fn filter_pipe_n<F>(self, lanes: usize, pred: F) -> Pipelane<T>
+    where
+        F: Fn(&T) -> bool + Send + Sync + 'static,
+    {
+        self.stage(lanes, move |x, tx| !pred(&x) || tx.send(x).is_ok())
+    }
+
+    /// flat_map: 1 input -> N outputs
+    pub fn flat_pipe_n<U, I, F>(self, lanes: usize, f: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        I: IntoIterator<Item = U>,
+        F: Fn(T) -> I + Send + Sync + 'static,
+    {
+        self.stage(lanes, move |x, tx| {
+            f(x).into_iter().all(|u| tx.send(u).is_ok())
+        })
+    }
+
+    /// Broadcast each element to every branch; outputs are merged (unordered).
+    pub fn tee<U>(self, branches: Vec<Branch<T, U>>) -> Pipelane<U>
+    where
+        T: Clone,
+        U: Send + 'static,
+    {
+        let Pipelane { rx, mut handles } = self;
+        let (out_tx, out_rx) = bounded(CAP);
+        let mut branch_txs = Vec::new();
+
+        for build in branches {
+            let (btx, brx) = bounded(CAP);
+            branch_txs.push(btx);
+
+            let Pipelane {
+                rx: branch_out,
+                handles: bh,
+            } = build(Pipelane {
+                rx: brx,
+                handles: Vec::new(),
+            });
+            handles.extend(bh);
+
+            // merge this branch's output into the shared output channel
+            let out_tx = out_tx.clone();
+            handles.push(thread::spawn(move || {
+                for u in branch_out {
+                    if out_tx.send(u).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(out_tx);
+
+        // broadcaster
+        handles.push(thread::spawn(move || {
+            for item in rx {
+                for btx in &branch_txs {
+                    if btx.send(item.clone()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }));
+
+        Pipelane {
+            rx: out_rx,
+            handles,
+        }
+    }
+
+    // ---- terminal operations (run in the caller thread) ---------------
+
+    fn finish(handles: Vec<JoinHandle<()>>) {
+        for h in handles {
+            if let Err(panic) = h.join() {
+                resume_unwind(panic); // re-raise a stage panic in the caller
+            }
+        }
+    }
+
+    pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
+        let Pipelane { rx, handles } = self;
+        let mut acc = init;
+        for x in rx {
+            acc = f(acc, x);
+        }
+        Self::finish(handles);
+        acc
+    }
+
+    pub fn for_each(self, mut f: impl FnMut(T)) {
+        self.reduce((), |_, x| f(x))
+    }
+
+    pub fn to_vec(self) -> Vec<T> {
+        self.reduce(Vec::new(), |mut v, x| {
+            v.push(x);
+            v
+        })
+    }
+
+    pub fn count(self) -> usize {
+        self.reduce(0, |n, _| n + 1)
+    }
+
+    /// Take n elements, then cancel the rest of the pipeline.
+    pub fn first_n(self, n: usize) -> Vec<T> {
+        let Pipelane { rx, handles } = self;
+        let out: Vec<T> = rx.iter().take(n).collect();
+        drop(rx); // closes the channel -> cascade upstream
+        Self::finish(handles);
+        out
+    }
 }
 
 #[cfg(test)]
@@ -7,8 +239,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    fn map_filter_reduce() {
+        let sum = stream(1..=10)
+            .pipe(|x| x * 2)
+            .filter_pipe_n(4, |x| x % 4 == 0)
+            .reduce(0, |a, x| a + x);
+        assert_eq!(sum, 4 + 8 + 12 + 16 + 20);
+    }
+
+    #[test]
+    fn first_cancels_infinite_stream() {
+        let v = stream(1..).pipe(|x: u64| x * x).first_n(3);
+        assert_eq!(v, vec![1, 4, 9]);
+    }
+
+    #[test]
+    fn flat_pipe() {
+        let mut v = stream(vec!["a b", "c"])
+            .flat_pipe_n(1, |s| s.split(' ').map(String::from).collect::<Vec<_>>())
+            .to_vec();
+        v.sort();
+        assert_eq!(v, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn tee_merges_branches() {
+        let a: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x + 1));
+        let b: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
+        let mut v = stream(vec![1, 2]).tee(vec![a, b]).to_vec();
+        v.sort();
+        assert_eq!(v, vec![2, 3, 10, 20]);
+    }
+
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn stage_panic_reaches_caller() {
+        stream(1..=10)
+            .pipe(|x| {
+                if x == 5 {
+                    panic!("boom");
+                }
+                x
+            })
+            .to_vec();
     }
 }
