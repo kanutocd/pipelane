@@ -1,11 +1,12 @@
 [package]
-name        = "pipelane"
-version     = "0.1.0"
-edition     = "2021"
-description = "Shell-pipeline-style DSL over persistent worker threads (a port pf ko1/ractor-pipeline in Rust)"
-license     = "MIT"
-repository  = "https://github.com/kanutocd/pipelane"
-readme      = "README.md"
+name          = "pipelane"
+version       = "0.1.0"
+edition       = "2021"
+description   = "Shell-pipeline-style DSL over persistent worker threads (a port pf ko1/ractor-pipeline in Rust)"
+license       = "MIT"
+repository    = "https://github.com/kanutocd/pipelane"
+readme        = "README.md"
+documentation = "https://docs.rs/pipelane"
 
 [dependencies]
 crossbeam-channel = "0.5"
