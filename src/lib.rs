@@ -295,6 +295,66 @@ mod tests {
     }
 
     #[test]
+    fn multi_lane_stage_panic_reaches_caller() {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            stream(1..=32)
+                .pipe_n(4, |x| {
+                    if x == 5 {
+                        panic!("multi-lane boom");
+                    }
+                    x
+                })
+                .to_vec()
+        }));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn tee_branch_panic_reaches_caller() {
+        let branch: Branch<i32, i32> = Box::new(|p| p.pipe(|_| -> i32 { panic!("tee boom") }));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            stream(1..=8).tee(vec![branch]).to_vec()
+        }));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn tee_branch_that_drops_all_items_completes() {
+        let branch: Branch<i32, i32> = Box::new(|p| p.filter_pipe_n(1, |_| false));
+        assert!(stream(1..=8).tee(vec![branch]).to_vec().is_empty());
+    }
+
+    #[test]
+    fn tee_with_different_branch_speeds_completes() {
+        let fast: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x));
+        let slow: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
+        let mut values = stream(1..=128).tee(vec![fast, slow]).to_vec();
+        values.sort_unstable();
+        let mut expected: Vec<_> = (1..=128).chain((1..=128).map(|x| x * 10)).collect();
+        expected.sort_unstable();
+        assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn cancellation_cascades_through_multiple_stages() {
+        let values = stream(1..)
+            .pipe(|x: usize| x + 1)
+            .filter_pipe_n(2, |x| x % 2 == 0)
+            .pipe_n(2, |x| x * 2)
+            .first_n(3);
+        assert_eq!(values.len(), 3);
+    }
+
+    #[test]
+    fn empty_and_slow_sources_complete() {
+        assert!(stream(std::iter::empty::<i32>())
+            .pipe(|x| x)
+            .to_vec()
+            .is_empty());
+        assert_eq!(stream(vec![1, 2, 3]).pipe_n(2, |x| x).count(), 3);
+    }
+
+    #[test]
     #[should_panic(expected = "boom")]
     fn stage_panic_reaches_caller() {
         stream(1..=10)
