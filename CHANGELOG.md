@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix: `first_n` could hang on an infinite source when a stage had nothing left to send, and a downstream panic could be hidden the same way. A pipeline-wide cancellation flag now stops the source and stages between items.
+- A stage panic now also stops the other stages between items, so values still queued may not reach a `for_each` or `reduce` callback before the panic is re-raised.
+- Mark `Pipelane` `#[must_use]`; unused pipelines now produce a compiler warning.
+- Implement `Debug` for `Pipelane`.
+- Name worker threads (`pl-source`, `pl-<stage>-<lane>`, `pl-tee-*`).
+- Document blocked-source cancellation, channel capacity, batch size inheritance and the panic on thread creation failure.
+
 ## 0.2.2
 
 - Declare `rust-version = "1.75"` and check the library on it in CI.

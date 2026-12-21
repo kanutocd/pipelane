@@ -37,6 +37,11 @@
 //! pipeline thread and re-raise the first stage panic in the caller. A panic in
 //! a `reduce` callback is re-raised after the pipeline threads are joined.
 //!
+//! A terminal operation that stops early (or a stage panic) also raises a
+//! pipeline-wide cancellation flag, checked between items, so stages that have
+//! nothing left to send still stop. A source iterator blocked inside `next()`
+//! cannot be interrupted.
+//!
 //! Multi-lane output is unordered. [`stream_batched`] can group source values
 //! into bounded-channel messages while stage closures still receive one value.
 
@@ -44,34 +49,86 @@
 #![warn(missing_docs)]
 
 use crossbeam_channel::{bounded, Receiver};
+use std::fmt;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// Channel capacity between stages (backpressure).
 const CAP: usize = 64;
 
-/// Flags a stage as failed when its worker thread unwinds from a panic, so the
-/// stage's other lanes can stop instead of draining the rest of the input.
-struct PanicGuard<'a>(&'a AtomicBool);
+/// State shared by every thread of one pipeline, including `tee` branches.
+#[derive(Default)]
+struct Shared {
+    /// Raised when the pipeline stops early or a stage worker panics.
+    cancelled: AtomicBool,
+    /// Numbers stages for thread names.
+    stages: AtomicUsize,
+}
+
+impl Shared {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Cancels the pipeline when a stage worker unwinds from a panic.
+struct PanicGuard<'a>(&'a Shared);
 
 impl Drop for PanicGuard<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.0.store(true, Ordering::Release);
+            self.0.cancel();
         }
     }
+}
+
+/// Spawn a named pipeline thread. Panics if the OS refuses to create it.
+fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name(name)
+        .spawn(f)
+        .unwrap_or_else(|error| panic!("pipelane: failed to spawn thread: {error}"))
 }
 
 /// A pipeline receiver and the worker threads that produce its values.
 ///
 /// Pipelines are normally created with [`stream`] and consumed with a terminal
 /// method such as [`Pipelane::to_vec`].
+///
+/// Threads start as soon as a stage is built. A pipeline that is never consumed
+/// wastes that work and never reports a stage panic.
+///
+/// Each channel holds up to 64 messages. A message is a batch of up to
+/// `batch_size` values (see [`stream_batched`]), and every later stage keeps
+/// that batch size, so it affects memory use and latency throughout.
+///
+/// Threads are named `pl-source`, `pl-<stage>-<lane>`, `pl-tee-<branch>` and
+/// `pl-tee-cast`.
+///
+/// # Panics
+///
+/// Building a source or stage panics if the OS refuses to create a thread.
+#[must_use = "a pipeline does its work eagerly; consume it with a terminal operation"]
 pub struct Pipelane<T> {
     rx: Receiver<Vec<T>>,
     batch_size: usize,
     handles: Vec<JoinHandle<()>>,
+    shared: Arc<Shared>,
+}
+
+impl<T> fmt::Debug for Pipelane<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pipelane")
+            .field("batch_size", &self.batch_size)
+            .field("threads", &self.handles.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A branch for [`Pipelane::tee`], taking its broadcast pipeline and returning
@@ -106,7 +163,11 @@ where
 
 /// Source stage that sends groups of values through the first bounded channel.
 /// Stage closures still receive individual values. A batch size of zero uses
-/// one, and downstream cancellation stops source iteration after a failed send.
+/// one. Cancellation stops source iteration after the current item.
+///
+/// Terminal operations join the source thread. If the iterator is blocked
+/// inside `next()` (stdin, a socket), they cannot return until it yields or
+/// ends. Use a source with a read timeout when prompt cancellation matters.
 ///
 /// ```
 /// use pipelane::stream_batched;
@@ -119,9 +180,14 @@ where
 {
     let batch_size = batch_size.max(1);
     let (tx, rx) = bounded(CAP);
-    let h = thread::spawn(move || {
+    let shared = Arc::new(Shared::default());
+    let source_shared = Arc::clone(&shared);
+    let h = spawn("pl-source".into(), move || {
         let mut batch = Vec::with_capacity(batch_size);
         for item in src {
+            if source_shared.is_cancelled() {
+                return;
+            }
             batch.push(item);
             if batch.len() == batch_size {
                 if tx.send(std::mem::take(&mut batch)).is_err() {
@@ -138,6 +204,7 @@ where
         rx,
         batch_size,
         handles: vec![h],
+        shared,
     }
 }
 
@@ -155,29 +222,29 @@ impl<T: Send + 'static> Pipelane<T> {
             rx,
             batch_size,
             mut handles,
+            shared,
         } = self;
         let (tx, out) = bounded(CAP);
         let work = Arc::new(work);
-        // Set when any lane of this stage panics; the other lanes then stop.
-        let failed = Arc::new(AtomicBool::new(false));
+        let stage = shared.stages.fetch_add(1, Ordering::Relaxed) + 1;
 
-        for _ in 0..lanes.max(1) {
-            let (rx, tx, work, failed) = (
+        for lane in 0..lanes.max(1) {
+            let (rx, tx, work, shared) = (
                 rx.clone(),
                 tx.clone(),
                 Arc::clone(&work),
-                Arc::clone(&failed),
+                Arc::clone(&shared),
             );
-            handles.push(thread::spawn(move || {
-                let _guard = PanicGuard(&failed);
+            handles.push(spawn(format!("pl-{stage}-{lane}"), move || {
+                let _guard = PanicGuard(&shared);
                 for input_batch in rx {
-                    if failed.load(Ordering::Acquire) {
+                    if shared.is_cancelled() {
                         break;
                     }
                     let mut output_batch = Vec::with_capacity(batch_size);
                     let mut cancelled = false;
                     for item in input_batch {
-                        if failed.load(Ordering::Acquire) {
+                        if shared.is_cancelled() {
                             cancelled = true;
                             break;
                         }
@@ -213,6 +280,7 @@ impl<T: Send + 'static> Pipelane<T> {
             rx: out,
             batch_size,
             handles,
+            shared,
         }
     }
 
@@ -303,22 +371,25 @@ impl<T: Send + 'static> Pipelane<T> {
             rx,
             batch_size,
             mut handles,
+            shared,
         } = self;
         let (out_tx, out_rx) = bounded(CAP);
         if branches.is_empty() {
             // Nothing to broadcast to: cancel upstream and return an empty,
             // already-closed pipeline instead of draining the source.
+            shared.cancel();
             drop(rx);
             drop(out_tx);
             return Pipelane {
                 rx: out_rx,
                 batch_size,
                 handles,
+                shared,
             };
         }
         let mut branch_txs = Vec::new();
 
-        for build in branches {
+        for (branch, build) in branches.into_iter().enumerate() {
             let (btx, brx) = bounded(CAP);
             branch_txs.push(btx);
 
@@ -330,12 +401,13 @@ impl<T: Send + 'static> Pipelane<T> {
                 rx: brx,
                 batch_size,
                 handles: Vec::new(),
+                shared: Arc::clone(&shared),
             });
             handles.extend(bh);
 
             // merge this branch's output into the shared output channel
             let out_tx = out_tx.clone();
-            handles.push(thread::spawn(move || {
+            handles.push(spawn(format!("pl-tee-{branch}"), move || {
                 for output_batch in branch_out {
                     if out_tx.send(output_batch).is_err() {
                         break;
@@ -346,7 +418,7 @@ impl<T: Send + 'static> Pipelane<T> {
         drop(out_tx);
 
         // broadcaster
-        handles.push(thread::spawn(move || {
+        handles.push(spawn("pl-tee-cast".into(), move || {
             for input_batch in rx {
                 if let Some((last, rest)) = branch_txs.split_last() {
                     for btx in rest {
@@ -365,6 +437,7 @@ impl<T: Send + 'static> Pipelane<T> {
             rx: out_rx,
             batch_size,
             handles,
+            shared,
         }
     }
 
@@ -391,7 +464,12 @@ impl<T: Send + 'static> Pipelane<T> {
     /// assert_eq!(stream(vec![1, 2, 3]).reduce(0, |sum, x| sum + x), 6);
     /// ```
     pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
-        let Pipelane { rx, handles, .. } = self;
+        let Pipelane {
+            rx,
+            handles,
+            shared,
+            ..
+        } = self;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut acc = init;
             for batch in rx.iter() {
@@ -409,6 +487,7 @@ impl<T: Send + 'static> Pipelane<T> {
                 acc
             }
             Err(panic) => {
+                shared.cancel();
                 // The callback panic is the primary failure. Join every worker
                 // before resuming it; a simultaneous worker panic is secondary.
                 let _ = catch_unwind(AssertUnwindSafe(|| Self::finish(handles)));
@@ -454,13 +533,22 @@ impl<T: Send + 'static> Pipelane<T> {
 
     /// Take n elements, then cancel the rest of the pipeline.
     ///
+    /// Returning waits for the source thread, so a source blocked inside
+    /// `next()` delays the result until it yields or ends.
+    ///
     /// ```
     /// use pipelane::stream;
     /// assert_eq!(stream(1..).first_n(3), vec![1, 2, 3]);
     /// ```
     pub fn first_n(self, n: usize) -> Vec<T> {
-        let Pipelane { rx, handles, .. } = self;
+        let Pipelane {
+            rx,
+            handles,
+            shared,
+            ..
+        } = self;
         let out: Vec<T> = rx.iter().flatten().take(n).collect();
+        shared.cancel(); // stops stages that have nothing left to send
         drop(rx); // closes the channel -> cascade upstream
         Self::finish(handles);
         out
@@ -822,5 +910,65 @@ mod tests {
         });
 
         assert!(finished);
+    }
+
+    #[test]
+    fn first_n_stops_a_sparse_filter_on_an_infinite_source() {
+        let values = completes_within(|| {
+            stream(1_u64..)
+                .filter_pipe_n(2, |x| *x <= 3)
+                .first_n(3)
+                .len()
+        });
+        assert_eq!(values, 3);
+    }
+
+    #[test]
+    fn first_n_stops_sparse_stages_with_a_large_batch() {
+        let values = completes_within(|| {
+            stream_batched(1_u64.., 8)
+                .filter_pipe_n(1, |x| *x <= 8)
+                .first_n(8)
+        });
+        assert_eq!(values, (1..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn downstream_panic_stops_a_sparse_upstream_stage() {
+        let payload = panics_within(|| {
+            stream(1_u64..)
+                .filter_pipe_n(1, |x| *x <= 3)
+                .pipe(|_| -> u64 { panic!("downstream boom") })
+                .count()
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"downstream boom"));
+    }
+
+    #[test]
+    fn first_n_stops_sparse_tee_branches() {
+        let count = completes_within(|| {
+            let a: Branch<u64, u64> = Box::new(|p| p.filter_pipe_n(1, |x| *x == 1));
+            let b: Branch<u64, u64> = Box::new(|p| p.filter_pipe_n(1, |x| *x == 2));
+            stream(1_u64..).tee(vec![a, b]).first_n(2).len()
+        });
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn stage_threads_are_named() {
+        let names = completes_within(|| {
+            stream(vec![()])
+                .pipe(|_| thread::current().name().map(str::to_owned))
+                .to_vec()
+        });
+        assert_eq!(names, vec![Some("pl-1-0".to_owned())]);
+    }
+
+    #[test]
+    fn debug_reports_batch_size_and_thread_count() {
+        let pipeline = stream_batched(vec![1], 4).pipe(|x| x);
+        let debug = format!("{pipeline:?}");
+        assert_eq!(debug, "Pipelane { batch_size: 4, threads: 2, .. }");
+        assert_eq!(pipeline.count(), 1);
     }
 }

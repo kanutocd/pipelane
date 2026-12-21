@@ -36,7 +36,7 @@ assert_eq!(total, 60);
 - Pipeline stages run on persistent OS threads connected by bounded channels, so backpressure limits queued work.
 - Stage closures must be `Send + Sync + 'static`. Single-lane stages preserve order; multi-lane stages and `tee` output do not.
 - `first_n` returns up to the requested count, then closes the downstream channel to cancel upstream work. This supports finite prefixes of infinite sources such as `stream(1..)`.
-- Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup, and a panic in one lane stops that stage's other lanes after their current item; a panic in a `reduce` callback is also re-raised after workers are joined. Cancellation is observed on the next send, so a source iterator blocked in `next()` delays shutdown until it returns.
+- Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup, and a panic in one lane stops that stage's other lanes after their current item; a panic in a `reduce` callback is also re-raised after workers are joined. Cancellation is checked between items and on each send, so a source iterator blocked in `next()` delays shutdown until it returns.
 
 This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output.
 
