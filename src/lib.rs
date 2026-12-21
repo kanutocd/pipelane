@@ -27,10 +27,12 @@
 //! Cancellation: dropping a downstream `Receiver` makes upstream sends fail;
 //! stages stop on failed sends, cascading cancellation toward the source.
 //!
-//! Panics: a panicking stage closes its channels. Downstream drains and ends;
-//! terminal operations join every pipeline thread and re-raise the first stage
-//! panic in the caller. A panic in a `reduce` callback is re-raised after the
-//! pipeline threads are joined.
+//! Panics: a panicking stage closes its channels. When one lane of a
+//! multi-lane stage panics, its sibling lanes stop after their current item, so
+//! the failure surfaces promptly instead of after the remaining input is
+//! processed. Downstream drains and ends; terminal operations join every
+//! pipeline thread and re-raise the first stage panic in the caller. A panic in
+//! a `reduce` callback is re-raised after the pipeline threads are joined.
 //!
 //! Multi-lane output is unordered. [`stream_batched`] can group source values
 //! into bounded-channel messages while stage closures still receive one value.
@@ -39,11 +41,24 @@
 
 use crossbeam_channel::{bounded, Receiver};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// Channel capacity between stages (backpressure).
 const CAP: usize = 64;
+
+/// Flags a stage as failed when its worker thread unwinds from a panic, so the
+/// stage's other lanes can stop instead of draining the rest of the input.
+struct PanicGuard<'a>(&'a AtomicBool);
+
+impl Drop for PanicGuard<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+}
 
 /// A pipeline receiver and the worker threads that produce its values.
 ///
@@ -67,6 +82,11 @@ pub type Branch<T, U> = Box<dyn FnOnce(Pipelane<T>) -> Pipelane<U>>;
 
 /// Source stage. Works with infinite iterators (`stream(1..)`), because the
 /// feeder stops as soon as downstream closes.
+///
+/// Cancellation is observed when the feeder next sends, and terminal operations
+/// join the feeder thread. If the iterator blocks inside `next()` (for example
+/// while reading a socket), a cancelled pipeline does not finish until that
+/// call returns.
 ///
 /// ```
 /// use pipelane::stream;
@@ -134,14 +154,29 @@ impl<T: Send + 'static> Pipelane<T> {
         } = self;
         let (tx, out) = bounded(CAP);
         let work = Arc::new(work);
+        // Set when any lane of this stage panics; the other lanes then stop.
+        let failed = Arc::new(AtomicBool::new(false));
 
         for _ in 0..lanes.max(1) {
-            let (rx, tx, work) = (rx.clone(), tx.clone(), Arc::clone(&work));
+            let (rx, tx, work, failed) = (
+                rx.clone(),
+                tx.clone(),
+                Arc::clone(&work),
+                Arc::clone(&failed),
+            );
             handles.push(thread::spawn(move || {
+                let _guard = PanicGuard(&failed);
                 for input_batch in rx {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
                     let mut output_batch = Vec::with_capacity(batch_size);
                     let mut cancelled = false;
                     for item in input_batch {
+                        if failed.load(Ordering::Acquire) {
+                            cancelled = true;
+                            break;
+                        }
                         let mut emit = |value| {
                             output_batch.push(value);
                             if output_batch.len() == batch_size {
@@ -248,6 +283,7 @@ impl<T: Send + 'static> Pipelane<T> {
     }
 
     /// Broadcast each element to every branch; outputs are merged (unordered).
+    /// With no branches the result is empty and upstream work is cancelled.
     ///
     /// ```
     /// use pipelane::{stream, Branch};
@@ -265,6 +301,17 @@ impl<T: Send + 'static> Pipelane<T> {
             mut handles,
         } = self;
         let (out_tx, out_rx) = bounded(CAP);
+        if branches.is_empty() {
+            // Nothing to broadcast to: cancel upstream and return an empty,
+            // already-closed pipeline instead of draining the source.
+            drop(rx);
+            drop(out_tx);
+            return Pipelane {
+                rx: out_rx,
+                batch_size,
+                handles,
+            };
+        }
         let mut branch_txs = Vec::new();
 
         for build in branches {
@@ -297,8 +344,13 @@ impl<T: Send + 'static> Pipelane<T> {
         // broadcaster
         handles.push(thread::spawn(move || {
             for input_batch in rx {
-                for btx in &branch_txs {
-                    if btx.send(input_batch.clone()).is_err() {
+                if let Some((last, rest)) = branch_txs.split_last() {
+                    for btx in rest {
+                        if btx.send(input_batch.clone()).is_err() {
+                            return;
+                        }
+                    }
+                    if last.send(input_batch).is_err() {
                         return;
                     }
                 }
@@ -414,47 +466,67 @@ impl<T: Send + 'static> Pipelane<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use crossbeam_channel::RecvTimeoutError;
+    use std::any::Any;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
+    /// Run `f` on its own thread and fail the test instead of hanging CI.
     fn completes_within<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
         let (tx, rx) = bounded(1);
         thread::spawn(move || {
             let _ = tx.send(f());
         });
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("pipeline did not complete within five seconds")
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("pipeline did not complete within five seconds")
+            }
+            Err(RecvTimeoutError::Disconnected) => panic!("test thread panicked"),
+        }
+    }
+
+    /// Like `completes_within`, but expects `f` to panic and returns the payload.
+    fn panics_within<R: Send + 'static>(
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> Box<dyn Any + Send> {
+        completes_within(move || catch_unwind(AssertUnwindSafe(f)).err())
+            .expect("pipeline completed without panicking")
     }
 
     #[test]
     fn map_filter_reduce() {
-        let sum = stream(1..=10)
-            .pipe(|x| x * 2)
-            .filter_pipe_n(4, |x| x % 4 == 0)
-            .reduce(0, |a, x| a + x);
+        let sum = completes_within(|| {
+            stream(1..=10)
+                .pipe(|x| x * 2)
+                .filter_pipe_n(4, |x| x % 4 == 0)
+                .reduce(0, |a, x| a + x)
+        });
         assert_eq!(sum, 4 + 8 + 12 + 16 + 20);
     }
 
     #[test]
     fn first_cancels_infinite_stream() {
-        let v = stream(1..).pipe(|x: u64| x * x).first_n(3);
+        let v = completes_within(|| stream(1..).pipe(|x: u64| x * x).first_n(3));
         assert_eq!(v, vec![1, 4, 9]);
     }
 
     #[test]
     fn batched_source_preserves_values_through_item_stages() {
-        let values = stream_batched(1..=10, 3)
-            .pipe(|x| x * 2)
-            .filter_pipe_n(2, |x| x % 4 == 0)
-            .to_vec();
-        let mut values = values;
+        let mut values = completes_within(|| {
+            stream_batched(1..=10, 3)
+                .pipe(|x| x * 2)
+                .filter_pipe_n(2, |x| x % 4 == 0)
+                .to_vec()
+        });
         values.sort_unstable();
         assert_eq!(values, vec![4, 8, 12, 16, 20]);
     }
 
     #[test]
     fn batched_source_with_zero_batch_size_uses_single_items() {
-        assert_eq!(stream_batched(vec![1, 2, 3], 0).to_vec(), vec![1, 2, 3]);
+        let values = completes_within(|| stream_batched(vec![1, 2, 3], 0).to_vec());
+        assert_eq!(values, vec![1, 2, 3]);
     }
 
     #[test]
@@ -466,21 +538,104 @@ mod tests {
     }
 
     #[test]
+    fn batch_sizes_around_input_length_keep_every_value() {
+        for batch_size in [1, 2, 3, 9, 10, 11, 100] {
+            let mut values = completes_within(move || {
+                stream_batched(0_u32..10, batch_size)
+                    .pipe_n(3, |x| x)
+                    .filter_pipe_n(2, |_| true)
+                    .to_vec()
+            });
+            values.sort_unstable();
+            assert_eq!(
+                values,
+                (0..10).collect::<Vec<_>>(),
+                "batch size {batch_size}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_lane_stages_preserve_order_across_batches() {
+        let values = completes_within(|| {
+            stream_batched(0_u32..1_000, 7)
+                .pipe(|x| x + 1)
+                .filter_pipe_n(1, |x| x % 3 != 0)
+                .flat_pipe_n(1, |x| vec![x, x + 1_000_000])
+                .to_vec()
+        });
+        let expected: Vec<u32> = (1..=1_000)
+            .filter(|x| x % 3 != 0)
+            .flat_map(|x| [x, x + 1_000_000])
+            .collect();
+        assert_eq!(values, expected);
+    }
+
+    #[test]
     fn flat_pipe() {
-        let mut v = stream(vec!["a b", "c"])
-            .flat_pipe_n(1, |s| s.split(' ').map(String::from).collect::<Vec<_>>())
-            .to_vec();
+        let mut v = completes_within(|| {
+            stream(vec!["a b", "c"])
+                .flat_pipe_n(1, |s| s.split(' ').map(String::from).collect::<Vec<_>>())
+                .to_vec()
+        });
         v.sort();
         assert_eq!(v, vec!["a", "b", "c"]);
     }
 
     #[test]
+    fn flat_pipe_may_emit_more_than_one_batch_per_input() {
+        let mut values = completes_within(|| {
+            stream_batched(0_u32..5, 2)
+                .flat_pipe_n(2, |x| vec![x; 5])
+                .to_vec()
+        });
+        values.sort_unstable();
+        let mut expected: Vec<u32> = (0..5).flat_map(|x| vec![x; 5]).collect();
+        expected.sort_unstable();
+        assert_eq!(values, expected);
+    }
+
+    #[test]
     fn tee_merges_branches() {
-        let a: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x + 1));
-        let b: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
-        let mut v = stream(vec![1, 2]).tee(vec![a, b]).to_vec();
+        let mut v = completes_within(|| {
+            let a: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x + 1));
+            let b: Branch<i32, i32> = Box::new(|p| p.pipe(|x| x * 10));
+            stream(vec![1, 2]).tee(vec![a, b]).to_vec()
+        });
         v.sort();
         assert_eq!(v, vec![2, 3, 10, 20]);
+    }
+
+    #[test]
+    fn tee_without_branches_cancels_the_source() {
+        let values =
+            completes_within(|| stream(1_u32..).tee(Vec::<Branch<u32, u32>>::new()).to_vec());
+        assert!(values.is_empty());
+    }
+
+    /// Counts how many times it is cloned.
+    struct CloneCounter(Arc<AtomicUsize>);
+
+    impl Clone for CloneCounter {
+        fn clone(&self) -> Self {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Self(Arc::clone(&self.0))
+        }
+    }
+
+    #[test]
+    fn tee_moves_each_batch_into_the_last_branch() {
+        let clones = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&clones);
+        let total = completes_within(move || {
+            let items: Vec<_> = (0..4).map(|_| CloneCounter(Arc::clone(&counter))).collect();
+            let a: Branch<CloneCounter, CloneCounter> = Box::new(|p| p.pipe(|x| x));
+            let b: Branch<CloneCounter, CloneCounter> = Box::new(|p| p.pipe(|x| x));
+            stream(items).tee(vec![a, b]).count()
+        });
+        assert_eq!(total, 8);
+        // One broadcast clone per item for two branches, not one per branch.
+        assert_eq!(clones.load(Ordering::SeqCst), 4);
     }
 
     #[test]
@@ -499,6 +654,55 @@ mod tests {
             .is_err()
         });
         assert!(panicked);
+    }
+
+    #[test]
+    fn multi_lane_panic_stops_unbounded_stream() {
+        // Surviving lanes must stop once a sibling panics; otherwise the
+        // infinite source is consumed forever and the panic is never reported.
+        let payload = panics_within(|| {
+            stream(1_u64..)
+                .pipe_n(4, |x| {
+                    if x == 5 {
+                        panic!("lane boom");
+                    }
+                    x
+                })
+                .for_each(|_| {})
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"lane boom"));
+    }
+
+    #[test]
+    fn repeated_multi_lane_panics_always_surface() {
+        for _ in 0..50 {
+            let payload = panics_within(|| {
+                stream(1_u32..)
+                    .pipe_n(4, |x| {
+                        if x == 17 {
+                            panic!("round boom");
+                        }
+                        x
+                    })
+                    .for_each(|_| {})
+            });
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"round boom"));
+        }
+    }
+
+    #[test]
+    fn first_n_reraises_upstream_stage_panic() {
+        let payload = panics_within(|| {
+            stream(1_u32..)
+                .pipe(|x| {
+                    if x == 3 {
+                        panic!("upstream boom");
+                    }
+                    x
+                })
+                .first_n(10)
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"upstream boom"));
     }
 
     #[test]
@@ -561,16 +765,32 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "boom")]
+    fn repeated_pipelines_always_complete() {
+        completes_within(|| {
+            for round in 0..100_usize {
+                let a: Branch<u32, u32> = Box::new(|p| p.pipe_n(2, |x| x + 1));
+                let b: Branch<u32, u32> = Box::new(|p| p.filter_pipe_n(2, |x| x % 2 == 0));
+                let total = stream_batched(0_u32..64, 1 + round % 5)
+                    .tee(vec![a, b])
+                    .count();
+                assert_eq!(total, 64 + 32);
+            }
+        });
+    }
+
+    #[test]
     fn stage_panic_reaches_caller() {
-        stream(1..=10)
-            .pipe(|x| {
-                if x == 5 {
-                    panic!("boom");
-                }
-                x
-            })
-            .to_vec();
+        let payload = panics_within(|| {
+            stream(1..=10)
+                .pipe(|x| {
+                    if x == 5 {
+                        panic!("boom");
+                    }
+                    x
+                })
+                .to_vec()
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"));
     }
 
     #[test]

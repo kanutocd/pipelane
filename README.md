@@ -28,7 +28,7 @@ assert_eq!(total, 60);
 - `stream(iter)` starts a feeder thread. Infinite iterators are supported when a terminal operation cancels early.
 - `pipe(f)` maps on one worker and preserves order.
 - `pipe_n(lanes, f)`, `filter_pipe_n(lanes, pred)`, and `flat_pipe_n(lanes, f)` use shared demand-driven workers. Multiple lanes may reorder output; `lanes == 0` uses one worker.
-- `tee(vec![branches])` broadcasts cloned inputs to each branch and merges branch outputs in unspecified order. A branch is a `Branch<T, U>` closure that accepts and returns a pipeline.
+- `tee(vec![branches])` broadcasts cloned inputs to each branch and merges branch outputs in unspecified order; with no branches the result is empty and upstream is cancelled. A branch is a `Branch<T, U>` closure that accepts and returns a pipeline.
 - `reduce`, `for_each`, `to_vec`, and `count` consume the whole pipeline. `first_n(n)` takes up to `n` values and cancels upstream work.
 
 ## Runtime behavior
@@ -36,7 +36,7 @@ assert_eq!(total, 60);
 - Pipeline stages run on persistent OS threads connected by bounded channels, so backpressure limits queued work.
 - Stage closures must be `Send + Sync + 'static`. Single-lane stages preserve order; multi-lane stages and `tee` output do not.
 - `first_n` returns up to the requested count, then closes the downstream channel to cancel upstream work. This supports finite prefixes of infinite sources such as `stream(1..)`.
-- Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup; a panic in a `reduce` callback is also re-raised after workers are joined.
+- Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup, and a panic in one lane stops that stage's other lanes after their current item; a panic in a `reduce` callback is also re-raised after workers are joined. Cancellation is observed on the next send, so a source iterator blocked in `next()` delays shutdown until it returns.
 
 This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output.
 

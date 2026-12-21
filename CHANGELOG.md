@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: a panic in one lane of a multi-lane stage now stops that stage's sibling lanes after their current item. Previously they kept consuming input, so the panic surfaced only after the remaining input was processed, or never on an unbounded stream.
+- Fix: `tee` with no branches now cancels upstream and returns an empty pipeline instead of draining the whole source.
+- `tee` now moves each broadcast batch into the last branch instead of cloning it for every branch.
+- Document that cancellation waits for a source iterator that is blocked inside `next()`.
+- Tests: add timeout protection to every test that can hang, plus coverage for lane-panic cancellation on an unbounded stream, `first_n` with an upstream panic, empty `tee`, batch boundaries, single-lane ordering across batches, and repeated runs.
+
 ## 0.2.0
 
 - Add `readme_bench`, a correctness-checked Rust comparison of the Ruby benchmark workloads.

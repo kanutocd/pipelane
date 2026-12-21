@@ -56,7 +56,9 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
    drains and ends. Terminal operations join every handle before resuming the first stage
    panic. If a reducer callback also panics, its panic is the primary failure; pipeline
    threads are still joined before it is resumed. A simultaneous stage panic is secondary
-   to that callback panic.
+   to that callback panic. Every lane of a stage shares a failure flag set by a drop guard
+   when a worker unwinds; lanes must check it before each item so a panic fails the stage
+   fast. Keep that check in any new worker loop.
 4. **No detached threads.** Every spawned thread's handle goes into `handles` and is joined by a
    terminal operation.
 5. **Single-lane stages preserve order. Multi-lane stages do not.** Document this on every
