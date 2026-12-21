@@ -120,6 +120,9 @@ Planned, in rough priority order. Each is a separate change with its own tests:
 4. Benchmarks (`criterion` as a dev-dependency) comparing against `rayon` and a hand-rolled
    `crossbeam` pipeline.
 
+Deferred API decisions and their revisit conditions are in `project-docs/api-decisions.md`.
+Read it before changing capacity, batching or spawn-failure behavior.
+
 ## Out of scope
 
 Do not add, without explicit approval: async support, distributed or networked stages,
