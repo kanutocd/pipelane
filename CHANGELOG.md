@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2
+
 - Declare `rust-version = "1.75"` and check the library on it in CI.
 - Enforce `#![forbid(unsafe_code)]` at the crate root.
 - Add crates.io keywords and a category, and exclude CI, agent and project-planning files from the published package.
