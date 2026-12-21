@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0
+
 - Fix: `first_n` could hang on an infinite source when a stage had nothing left to send, and a downstream panic could be hidden the same way. A pipeline-wide cancellation flag now stops the source and stages between items.
 - A stage panic now also stops the other stages between items, so values still queued may not reach a `for_each` or `reduce` callback before the panic is re-raised.
 - Mark `Pipelane` `#[must_use]`; unused pipelines now produce a compiler warning.
