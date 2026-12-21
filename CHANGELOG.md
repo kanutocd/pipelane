@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: a `tee` branch that closed its input silently truncated the other branches. They now keep receiving values.
+- Fix: a panic in `T::clone` during a `tee` broadcast could hang behind a sparse upstream stage.
+- Fix: a very large `batch_size` panicked with a capacity overflow.
+- Document batching latency and parallelism, and that terminals must not be called inside `tee` branches.
+- `logreport` now uses pipelane for generated input too.
+
 ## 0.3.0
 
 - Fix: `first_n` could hang on an infinite source when a stage had nothing left to send, and a downstream panic could be hidden the same way. A pipeline-wide cancellation flag now stops the source and stages between items.

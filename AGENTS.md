@@ -59,7 +59,7 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
    `tee()` destructure `self` and drop the originals after cloning for workers. If you hold an
    extra clone, upstream never sees the close and the pipeline hangs.
 3. **Panics propagate after cleanup.** A panicking stage closes its channels, and downstream
-   drains and ends. Terminal operations join every handle before resuming the first stage
+   stops between items. Terminal operations join every handle before resuming the first stage
    panic. If a reducer callback also panics, its panic is the primary failure; pipeline
    threads are still joined before it is resumed. A simultaneous stage panic is secondary
    to that callback panic. A drop guard raises the pipeline-wide cancellation flag when a
@@ -80,7 +80,7 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
 - `#![forbid(unsafe_code)]` at the crate root. No `unsafe`, no exceptions.
 - `#![warn(missing_docs)]`. Every public item gets a doc comment, and every public method
   gets a runnable doctest unless it cannot run (then use `no_run` and say why). Current
-  public methods have runnable examples; the crate-level file example remains ignored.
+  public methods have runnable examples.
 - Dependencies: `crossbeam-channel` only. Do not add a dependency (async runtime, `rayon`,
   `tokio`, `anyhow`, etc.) without asking first. Dev-dependencies are fine if justified.
 - This is a synchronous, thread-based library. Do not introduce `async`.
@@ -113,11 +113,8 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
 
 Planned, in rough priority order. Each is a separate change with its own tests:
 
-1. `stream_batched(iter, batch)`: batch items to cut per-item channel overhead.
-2. Faster sibling cancellation after a panic (a shared cancel flag or token) so other lanes
-   stop immediately instead of finishing their backlog.
-3. Optional ordered multi-lane output via sequence numbers and a reorder buffer.
-4. Benchmarks (`criterion` as a dev-dependency) comparing against `rayon` and a hand-rolled
+1. Optional ordered multi-lane output via sequence numbers and a reorder buffer.
+2. Benchmarks (`criterion` as a dev-dependency) comparing against `rayon` and a hand-rolled
    `crossbeam` pipeline.
 
 Deferred API decisions and their revisit conditions are in `project-docs/api-decisions.md`.

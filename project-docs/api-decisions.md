@@ -16,6 +16,10 @@ Add configuration later, only if a real workload needs it.
 - **Deferred:** record the error and return it from `try_*` terminals. Avoids the panic but adds a parallel set of methods.
 - **Revisit when:** a user needs to recover from thread exhaustion, for example in a long-running service that builds many pipelines.
 
-## Known limitation
+## Known limitations
 
 A `tee` branch that ignores its input and returns a separately created pipeline does not receive the outer cancellation flag. If that pipeline is sparse and unbounded, a terminal such as `first_n` can still hang.
+
+A terminal method called inside a `tee` branch deadlocks.
+
+Dropping an unconsumed `Pipelane` does not cancel it. A sparse stage on an unbounded source keeps running. Cancel on drop is undecided.
