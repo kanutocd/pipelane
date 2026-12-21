@@ -1,6 +1,6 @@
 [package]
 name          = "pipelane"
-version       = "0.2.0"
+version       = "0.2.1"
 edition       = "2021"
 description   = "Shell-pipeline-style DSL over persistent worker threads, inspired by ko1/ractor-pipeline"
 license       = "MIT"

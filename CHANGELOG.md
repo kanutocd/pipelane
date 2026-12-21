@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1
+
 - Fix: a panic in one lane of a multi-lane stage now stops that stage's sibling lanes after their current item. Previously they kept consuming input, so the panic surfaced only after the remaining input was processed, or never on an unbounded stream.
 - Fix: `tee` with no branches now cancels upstream and returns an empty pipeline instead of draining the whole source.
 - `tee` now moves each broadcast batch into the last branch instead of cloning it for every branch.
