@@ -14,15 +14,18 @@
 //! ```
 //!
 //! Mapping to ractor-pipeline:
-//!   stream(src)              -> `stream(iter)`          feeder thread
-//!   .pipe { }                -> `.pipe(f)`              1 worker
-//!   .pipe(lanes: n) { }      -> `.pipe_n(n, f)`         n workers sharing one MPMC
-//!                                                        receiver = demand-driven pull
-//!   .filter_pipe { }         -> `.filter_pipe_n(n, p)`
-//!   .flat_pipe { }           -> `.flat_pipe_n(n, f)`
-//!   .tee(a, b)               -> `.tee(vec![a, b])`      broadcast, merged output
-//!   .reduce/.to_a/.count     -> `.reduce/.to_vec/.count`
-//!   .first(n)                -> `.first_n(n)`           cancels upstream
+//!
+//! ```text
+//! stream(src)              -> stream(iter)            feeder thread
+//! .pipe { }                -> .pipe(f)                1 worker
+//! .pipe(lanes: n) { }      -> .pipe_n(n, f)           n workers sharing one MPMC
+//!                                                     receiver = demand-driven pull
+//! .filter_pipe { }         -> .filter_pipe_n(n, p)
+//! .flat_pipe { }           -> .flat_pipe_n(n, f)
+//! .tee(a, b)               -> .tee(vec![a, b])        broadcast, merged output
+//! .reduce/.to_a/.count     -> .reduce/.to_vec/.count
+//! .first(n)                -> .first_n(n)             cancels upstream
+//! ```
 //!
 //! Cancellation: dropping a downstream `Receiver` makes upstream sends fail;
 //! stages stop on failed sends, cascading cancellation toward the source.
@@ -37,6 +40,7 @@
 //! Multi-lane output is unordered. [`stream_batched`] can group source values
 //! into bounded-channel messages while stage closures still receive one value.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use crossbeam_channel::{bounded, Receiver};

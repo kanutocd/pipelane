@@ -190,7 +190,7 @@ fn main() {
 
     // 2. One heavy item among 31 light items.
     let jobs = std::iter::once(40_000_000_u64)
-        .chain(std::iter::repeat_n(4_000_000_u64, 31))
+        .chain(std::iter::repeat(4_000_000_u64).take(31))
         .collect::<Vec<_>>();
     let (serial_value, serial_time) = best_of(runs, || jobs.iter().map(|&n| busy(n)).sum::<u64>());
     let mut pipeline_speedups = Vec::new();

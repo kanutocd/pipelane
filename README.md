@@ -59,6 +59,10 @@ For practical application patterns, workload guidance, and trade-offs, see [Use 
 
 Benchmark timings are machine-dependent and informational.
 
+## Minimum supported Rust version
+
+The library supports Rust 1.75 and newer. Examples and benchmarks use dev-dependencies that may require a newer compiler. Raising the minimum is noted in the changelog and done in a minor release.
+
 ## License
 
 Licensed under the [MIT License](LICENSE.txt).

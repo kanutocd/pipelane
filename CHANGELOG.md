@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Declare `rust-version = "1.75"` and check the library on it in CI.
+- Enforce `#![forbid(unsafe_code)]` at the crate root.
+- Add crates.io keywords and a category, and exclude CI, agent and project-planning files from the published package.
+- Render the ractor-pipeline mapping table in the crate docs as a text block.
+- CI: run tests on Linux, macOS and Windows, build docs with warnings denied, check packaging, and add job timeouts.
+- Release: run the full CI workflow before publishing, and pin GitHub Actions to commit SHAs (kept current by Dependabot).
+
 ## 0.2.1
 
 - Fix: a panic in one lane of a multi-lane stage now stops that stage's sibling lanes after their current item. Previously they kept consuming input, so the panic surfaced only after the remaining input was processed, or never on an unbounded stream.

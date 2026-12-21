@@ -2,11 +2,15 @@
 name          = "pipelane"
 version       = "0.2.1"
 edition       = "2021"
+rust-version  = "1.75"
 description   = "Shell-pipeline-style DSL over persistent worker threads, inspired by ko1/ractor-pipeline"
 license       = "MIT"
 repository    = "https://github.com/kanutocd/pipelane"
 readme        = "README.md"
 documentation = "https://docs.rs/pipelane"
+keywords      = ["pipeline", "concurrency", "threads", "backpressure", "parallel"]
+categories    = ["concurrency"]
+exclude       = ["/.github/", "/AGENTS.md", "/clippy.toml", "/project-docs/"]
 
 [dependencies]
 crossbeam-channel = "0.5"

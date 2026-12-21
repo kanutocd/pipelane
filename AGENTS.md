@@ -22,8 +22,12 @@ Run these before declaring any task done. All must pass with no warnings.
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
-cargo doc --no-deps          # doc comments and doctests must build
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps   # doc comments and doctests must build
 ```
+
+CI also runs the tests on Linux, macOS and Windows, checks the library on the declared
+`rust-version`, and runs `cargo package --locked`. Keep the library compiling on the MSRV:
+do not use newer std APIs or language features without raising it deliberately.
 
 - Run the concurrency tests repeatedly when you touch stage or channel code:
   `for i in $(seq 1 200); do cargo test --lib -q || break; done`
@@ -70,7 +74,8 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
 ## Code conventions
 
 - Rust 2021. Set `rust-version` in `Cargo.toml` and keep it honest (check with
-  `cargo +<msrv> check`). Propose raising it before doing so.
+  `cargo +<msrv> check --lib`). Propose raising it before doing so, and record the bump in
+  `CHANGELOG.md`.
 - `#![forbid(unsafe_code)]` at the crate root. No `unsafe`, no exceptions.
 - `#![warn(missing_docs)]`. Every public item gets a doc comment, and every public method
   gets a runnable doctest unless it cannot run (then use `no_run` and say why). Current

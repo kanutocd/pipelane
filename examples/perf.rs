@@ -81,7 +81,7 @@ fn main() {
 
     println!("\n== Skewed workload");
     let workloads = std::iter::once(12_000_000_u64)
-        .chain(std::iter::repeat_n(1_200_000, 15))
+        .chain(std::iter::repeat(1_200_000).take(15))
         .collect::<Vec<_>>();
     let run = |iterations| {
         let mut x = 0_u64;
