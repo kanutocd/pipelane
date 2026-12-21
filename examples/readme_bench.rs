@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Rust counterpart to `../ractor-pipeline/examples/readme_bench.rb`.
 //! Run with `cargo run --release --example readme_bench`; set `RUNS` to change
 //! the number of repetitions (default 5). Timings are machine-dependent.
