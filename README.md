@@ -5,7 +5,7 @@
 
 A synchronous Rust pipeline DSL built on persistent worker threads and bounded channels.
 
-`pipelane` is a Rust port of the shell-pipeline DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
+`pipelane` is a Rust port of the Unix shell pipeline-inspired DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
 
 ```toml
 [dependencies]
@@ -41,6 +41,8 @@ assert_eq!(total, 60);
 This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output.
 
 See the [crate documentation](https://docs.rs/pipelane) for method examples and details.
+
+For practical application patterns, workload guidance, and trade-offs, see [Use cases](project-docs/use-cases.md).
 
 ## Examples
 
