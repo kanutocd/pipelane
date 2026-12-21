@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1
+
 - Fix: a `tee` branch that closed its input silently truncated the other branches. They now keep receiving values.
 - Fix: a panic in `T::clone` during a `tee` broadcast could hang behind a sparse upstream stage.
 - Fix: a very large `batch_size` panicked with a capacity overflow.
