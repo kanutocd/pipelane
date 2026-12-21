@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+ - Behavior change: dropping an unconsumed `Pipelane` now cancels its work. Fire-and-forget pipelines that relied on running to completion must be consumed with a terminal method.
+ - Fix: a separately created pipeline returned by a `tee` branch is now cancelled with the outer pipeline.
+
 ## 0.3.1
 
 - Fix: a `tee` branch that closed its input silently truncated the other branches. They now keep receiving values.

@@ -65,7 +65,8 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
    to that callback panic. A drop guard raises the pipeline-wide cancellation flag when a
    worker unwinds; lanes must check it before each item so a panic fails fast. Keep that check in any new worker loop.
 4. **No detached threads.** Every spawned thread's handle goes into `handles` and is joined by a
-   terminal operation.
+   terminal operation. Dropping an unconsumed pipeline cancels without joining. `tee` branch
+   inputs must not carry a cancel-on-drop guard.
 5. **Single-lane stages preserve order. Multi-lane stages do not.** Document this on every
    public method that takes `lanes`.
 6. **Closures are `Send + Sync + 'static`.** This is the Rust replacement for Ruby's Ractor

@@ -18,8 +18,8 @@ Add configuration later, only if a real workload needs it.
 
 ## Known limitations
 
-A `tee` branch that ignores its input and returns a separately created pipeline does not receive the outer cancellation flag. If that pipeline is sparse and unbounded, a terminal such as `first_n` can still hang.
-
 A terminal method called inside a `tee` branch deadlocks.
 
-Dropping an unconsumed `Pipelane` does not cancel it. A sparse stage on an unbounded source keeps running. Cancel on drop is undecided.
+A stage panic inside a separately created pipeline returned by a `tee` branch does not cancel the outer pipeline.
+
+If every `tee` branch ignores its input and the upstream stage never emits, an unbounded source is not cancelled.
