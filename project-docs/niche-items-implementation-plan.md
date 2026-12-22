@@ -83,20 +83,20 @@ Tests: an error at the first, middle and last item, an error on an infinite sour
 
 ## Phase 4: one convincing example
 
-`examples/log_fanout.rs`: parse an access log once, `tee` it into three reports (status counts, latency by path, server errors), and print all three.
+`examples/log_fanout.rs`: parse a JSON Lines log once and `tee` it into `x` reports, one per field. `--reports X` sets `x`; by default it comes from the fields of the first record.
 
-1. Reuse `examples/support/logs.rs` and `sample-access.jsonl`.
+1. Reuse `sample-access.jsonl`. Text, booleans, `status` and `*code` are counted; other numbers get minimum, average and maximum.
 2. Read the file as a stream and stop on the first read error with `try_reduce`.
 3. Share records between branches with `Arc`.
 4. Check the result against a serial pass, as the other examples do, and add it to the README.
 
-A limit to expect: all branches must return one type, and a branch cannot reduce its own stream. The example will tag outputs with an enum and reduce once after the merge. If that reads badly, consider a `fold` stage that emits one value when its input ends. Decide after writing the example, not before.
+All branches must return one type, and a branch cannot reduce its own stream. Each branch returns its report index and one value, and a single reduce fills the reports. That reads well enough, so no `fold` stage in 0.5.0.
 
 ## Decisions for you
 
 - **Ordered API shape:** decided, separate `_ordered_n` methods.
 - **Terminal inside a branch:** panic with a message (recommended) or leave it documented.
-- **`fold` stage:** wait for the example (recommended) or include it in 0.5.0.
+- **`fold` stage:** decided, not in 0.5.0.
 
 ## Out of scope
 
