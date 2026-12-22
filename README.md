@@ -10,7 +10,7 @@ A synchronous Rust pipeline DSL built on persistent worker threads and bounded c
 
 ```toml
 [dependencies]
-pipelane = "0.4"
+pipelane = "0.5"
 ```
 
 ```rust
