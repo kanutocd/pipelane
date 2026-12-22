@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: a panic in the source of a separately created `tee` branch pipeline now cancels the outer pipeline instead of hanging on an unbounded source.
 - Add `try_pipe_n`, `try_to_vec`, `try_reduce` and `try_for_each` for pipelines of `Result` items.
 - Add `pipe_ordered_n`, `filter_pipe_ordered_n` and `flat_pipe_ordered_n`: multi-lane stages that keep input order.
 

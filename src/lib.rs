@@ -262,6 +262,7 @@ where
     let shared = Arc::new(Shared::default());
     let source_shared = Arc::clone(&shared);
     let h = spawn("pl-source".into(), move || {
+        let _guard = PanicGuard(&source_shared);
         let mut batch = batch_buffer(batch_size);
         for item in src {
             if source_shared.is_stopped(0) {
@@ -1591,6 +1592,17 @@ mod tests {
             stream(1_u64..).tee(vec![bad, same]).count()
         });
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"separate boom"));
+    }
+
+    #[test]
+    fn source_panic_in_a_separate_branch_pipeline_cancels_the_outer_one() {
+        let payload = panics_within(|| {
+            let failing: Branch<u64, u64> =
+                Box::new(|_| stream((0..1_u64).map(|_| -> u64 { panic!("source boom") })));
+            let pass: Branch<u64, u64> = Box::new(|p| p);
+            stream(0_u64..).tee(vec![pass, failing]).count()
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"source boom"));
     }
 
     #[test]
