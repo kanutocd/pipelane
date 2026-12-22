@@ -122,6 +122,18 @@ Planned, in rough priority order. Each is a separate change with its own tests:
 Deferred API decisions and their revisit conditions are in `project-docs/api-decisions.md`.
 Read it before changing capacity, batching or spawn-failure behavior.
 
+### What cancels what
+
+| Event | Stops |
+|---|---|
+| A terminal stops early (`first_n`, or its callback panics) | The whole pipeline, including separately created branch pipelines |
+| An unconsumed pipeline is dropped | The same, without joining threads |
+| A stage worker panics | Its pipeline, and any pipeline it was merged into by `tee` |
+| One `tee` branch closes its input | Nothing; the broadcaster skips that branch |
+| Every branch of a top-level `tee` closes its input | Only what was built before that `tee` |
+
+Any change to cancellation must keep `tests/tee_combinations.rs` and `tests/cancel_stress.rs` passing.
+
 The plan for the next releases is `project-docs/niche-items-implementation-plan.md`. Read it
 before working on `tee`, cancellation, ordering or `Result` handling.
 
