@@ -122,6 +122,9 @@ Planned, in rough priority order. Each is a separate change with its own tests:
 Deferred API decisions and their revisit conditions are in `project-docs/api-decisions.md`.
 Read it before changing capacity, batching or spawn-failure behavior.
 
+The plan for the next releases is `project-docs/niche-items-implementation-plan.md`. Read it
+before working on `tee`, cancellation, ordering or `Result` handling.
+
 ## Out of scope
 
 Do not add, without explicit approval: async support, distributed or networked stages,
