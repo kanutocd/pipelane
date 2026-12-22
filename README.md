@@ -60,6 +60,7 @@ For practical application patterns, workload guidance, and trade-offs, see [Use 
 | `examples/readme_bench.rs` | Ruby benchmark workload counterpart; reports serial, pipelane, and Rayon timings | `RUNS=5 cargo run --release --example readme_bench`                       |
 | `examples/logstats.rs`     | Compare serial, chunked, and batched JSONL aggregation                           | `cargo run --release --example logstats`                                  |
 | `examples/logreport.rs`    | Report generated JSONL or a supplied file                                        | `cargo run --release --example logreport -- examples/sample-access.jsonl` |
+| `examples/log_fanout.rs`   | One parse, fanned out with `tee` into status, latency, and server-error reports  | `cargo run --example log_fanout`                                          |
 | `examples/vs_rayon.rs`     | Compare map workloads with Rayon; Rayon pool reuse is included in its timings    | `cargo run --release --example vs_rayon`                                  |
 
 Benchmark timings are machine-dependent and informational.

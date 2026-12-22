@@ -23,23 +23,36 @@ pub fn generated_lines(count: usize) -> Vec<String> {
         .collect()
 }
 
-pub fn parse_record(line: String) -> (String, PathStats) {
+pub struct Record {
+    pub path: String,
+    pub status: u64,
+    pub ms: f64,
+    pub bytes: u64,
+}
+
+pub fn parse_event(line: &str) -> Record {
     let record: serde_json::Value =
-        serde_json::from_str(&line).expect("example JSONL record is valid");
-    let path = record["path"]
-        .as_str()
-        .expect("record has a path")
-        .to_owned();
-    let status = record["status"].as_u64().expect("record has a status");
-    let ms = record["ms"].as_f64().expect("record has latency");
-    let bytes = record["bytes"].as_u64().expect("record has byte count");
+        serde_json::from_str(line).expect("example JSONL record is valid");
+    Record {
+        path: record["path"]
+            .as_str()
+            .expect("record has a path")
+            .to_owned(),
+        status: record["status"].as_u64().expect("record has a status"),
+        ms: record["ms"].as_f64().expect("record has latency"),
+        bytes: record["bytes"].as_u64().expect("record has byte count"),
+    }
+}
+
+pub fn parse_record(line: String) -> (String, PathStats) {
+    let record = parse_event(&line);
     (
-        path,
+        record.path,
         PathStats {
             requests: 1,
-            errors: u64::from(status >= 500),
-            total_ms: ms,
-            bytes,
+            errors: u64::from(record.status >= 500),
+            total_ms: record.ms,
+            bytes: record.bytes,
         },
     )
 }

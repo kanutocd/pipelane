@@ -341,6 +341,7 @@ The repository includes examples that demonstrate several of these patterns:
 | `examples/logreport.rs`  | Processing generated or file-based JSONL input                                    |
 | `examples/benchmark.rs`  | Repeated comparisons of serial, per-item, and batched source processing           |
 | `examples/readme_bench.rs` | Ruby benchmark workloads with serial, Pipelane, and Rayon timings             |
+| `examples/log_fanout.rs` | Ordered parsing, `tee` fan-out, and stopping on a read error                      |
 | `examples/vs_rayon.rs`   | A project benchmark example comparing map workloads with Rayon                    |
 
 These examples show how the current API can be used. They should not be read as universal performance claims: benchmark results depend on the machine, workload, lane count, batch size, and implementation details.
