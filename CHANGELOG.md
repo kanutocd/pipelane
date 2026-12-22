@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `pipe_ordered_n`, `filter_pipe_ordered_n` and `flat_pipe_ordered_n`: multi-lane stages that keep input order.
+
 ## 0.4.1
 
 - Add `tee` combination and randomized cancellation tests.

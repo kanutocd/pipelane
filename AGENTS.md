@@ -68,8 +68,9 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
    terminal operation. Dropping an unconsumed pipeline cancels without joining. `tee` branch
    inputs must not carry a cancel-on-drop guard.
    When every branch input closes, stop only threads numbered before that `tee`.
-5. **Single-lane stages preserve order. Multi-lane stages do not.** Document this on every
-   public method that takes `lanes`.
+5. **Single-lane and `*_ordered_n` stages preserve order. Other multi-lane stages do not.**
+   Document this on every public method that takes `lanes`. Ordered output must stay a gap-free
+   prefix when a worker stops early.
 6. **Closures are `Send + Sync + 'static`.** This is the Rust replacement for Ruby's Ractor
    isolation. Do not weaken these bounds with `unsafe` or by wrapping state in
    `Arc<Mutex<_>>` inside the library.
@@ -115,8 +116,7 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
 
 Planned, in rough priority order. Each is a separate change with its own tests:
 
-1. Optional ordered multi-lane output via sequence numbers and a reorder buffer.
-2. Benchmarks (`criterion` as a dev-dependency) comparing against `rayon` and a hand-rolled
+1. Benchmarks (`criterion` as a dev-dependency) comparing against `rayon` and a hand-rolled
    `crossbeam` pipeline.
 
 Deferred API decisions and their revisit conditions are in `project-docs/api-decisions.md`.

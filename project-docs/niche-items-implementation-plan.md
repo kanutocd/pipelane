@@ -94,7 +94,7 @@ A limit to expect: all branches must return one type, and a branch cannot reduce
 
 ## Decisions for you
 
-- **Ordered API shape:** separate `_ordered_n` methods (recommended, explicit) or an `ordered()` mode that affects later stages.
+- **Ordered API shape:** decided, separate `_ordered_n` methods.
 - **Terminal inside a branch:** panic with a message (recommended) or leave it documented.
 - **`fold` stage:** wait for the example (recommended) or include it in 0.5.0.
 

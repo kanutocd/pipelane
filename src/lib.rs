@@ -42,13 +42,14 @@
 //! nothing left to send still stop. A source iterator blocked inside `next()`
 //! cannot be interrupted. Dropping an unconsumed pipeline raises the same flag.
 //!
-//! Multi-lane output is unordered. [`stream_batched`] can group source values
+//! Multi-lane output is unordered, except from the `*_ordered_n` stages.
+//! [`stream_batched`] can group source values
 //! into bounded-channel messages while stage closures still receive one value.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use crossbeam_channel::{bounded, Receiver};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use std::fmt;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -177,7 +178,8 @@ fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 /// `batch_size` values (see [`stream_batched`]), and every later stage keeps
 /// that batch size, so it affects memory use and latency throughout.
 ///
-/// Threads are named `pl-source`, `pl-<stage>-<lane>`, `pl-tee-<branch>` and
+/// Threads are named `pl-source`, `pl-<stage>-<lane>`, `pl-<stage>-feed` and
+/// `pl-<stage>-join` (ordered stages), `pl-tee-<branch>` and
 /// `pl-tee-cast`.
 ///
 /// # Panics
@@ -362,6 +364,112 @@ impl<T: Send + 'static> Pipelane<T> {
         }
     }
 
+    /// Like [`Self::stage`], but emits results in input order. A dispatcher
+    /// gives each batch its own reply channel, and a collector drains those
+    /// channels in dispatch order. Each message says whether it ends its batch,
+    /// so output is always a gap-free prefix, even when a worker stops early.
+    fn ordered_stage<U, F>(self, lanes: usize, work: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        F: Fn(T, &mut dyn FnMut(U) -> bool) -> bool + Send + Sync + 'static,
+    {
+        if lanes <= 1 {
+            return self.stage(1, work); // one lane is already ordered
+        }
+        let Pipelane {
+            rx,
+            batch_size,
+            mut handles,
+            shared,
+            guard,
+        } = self;
+        let (tx, out) = bounded(CAP);
+        let (job_tx, job_rx) = bounded::<(Vec<T>, Sender<(Vec<U>, bool)>)>(lanes.min(CAP));
+        let (order_tx, order_rx) = bounded::<Receiver<(Vec<U>, bool)>>(CAP);
+        let work = Arc::new(work);
+        let stage = shared.stages.fetch_add(1, Ordering::Relaxed) + 1;
+
+        let feed_shared = Arc::clone(&shared);
+        handles.push(spawn(format!("pl-{stage}-feed"), move || {
+            for batch in rx {
+                if feed_shared.is_stopped(stage) {
+                    break;
+                }
+                let (reply_tx, reply_rx) = bounded(1);
+                // Order first: the collector must know of a batch before its output.
+                if order_tx.send(reply_rx).is_err() || job_tx.send((batch, reply_tx)).is_err() {
+                    break;
+                }
+            }
+        }));
+
+        for lane in 0..lanes {
+            let (jobs, work, shared) = (job_rx.clone(), Arc::clone(&work), Arc::clone(&shared));
+            handles.push(spawn(format!("pl-{stage}-{lane}"), move || {
+                let _guard = PanicGuard(&shared);
+                for (input_batch, reply) in jobs {
+                    let mut output_batch = batch_buffer(batch_size);
+                    let mut cancelled = false;
+                    for item in input_batch {
+                        if shared.is_stopped(stage) {
+                            return;
+                        }
+                        let mut emit = |value| {
+                            output_batch.push(value);
+                            if output_batch.len() == batch_size {
+                                let full_batch = std::mem::take(&mut output_batch);
+                                if reply.send((full_batch, false)).is_err() {
+                                    cancelled = true;
+                                    return false;
+                                }
+                            }
+                            true
+                        };
+                        if !work(item, &mut emit) || cancelled {
+                            return;
+                        }
+                    }
+                    // The last message of a batch, even when it is empty.
+                    if reply.send((output_batch, true)).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+
+        let join_shared = Arc::clone(&shared);
+        handles.push(spawn(format!("pl-{stage}-join"), move || {
+            'collect: for reply in &order_rx {
+                loop {
+                    // A disconnect means a worker stopped partway: emit
+                    // nothing after the gap.
+                    let Ok((batch, last)) = reply.recv() else {
+                        break 'collect;
+                    };
+                    if join_shared.is_stopped(stage)
+                        || (!batch.is_empty() && tx.send(batch).is_err())
+                    {
+                        break 'collect;
+                    }
+                    if last {
+                        break;
+                    }
+                }
+            }
+            drop(tx);
+            // Drop unread reply channels, or their workers stay blocked on them.
+            order_rx.iter().for_each(drop);
+        }));
+
+        Pipelane {
+            rx: out,
+            batch_size,
+            handles,
+            shared,
+            guard,
+        }
+    }
+
     // ---- stages ------------------------------------------------------
 
     /// Map values with one persistent worker, preserving input order.
@@ -423,6 +531,69 @@ impl<T: Send + 'static> Pipelane<T> {
         F: Fn(T) -> I + Send + Sync + 'static,
     {
         self.stage(lanes, move |x, emit| {
+            for value in f(x) {
+                if !emit(value) {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
+    /// Like [`Pipelane::pipe_n`], in order.
+    /// Output keeps input order. One slow input holds back later output, and
+    /// each batch costs a reply channel and extra thread handoffs, so prefer
+    /// [`stream_batched`] when the work per item is small.
+    /// Zero lanes uses one worker.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// assert_eq!(stream(vec![1, 2, 3]).pipe_ordered_n(2, |x| x * 2).to_vec(), vec![2, 4, 6]);
+    /// ```
+    pub fn pipe_ordered_n<U, F>(self, lanes: usize, f: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        F: Fn(T) -> U + Send + Sync + 'static,
+    {
+        self.ordered_stage(lanes, move |x, emit| emit(f(x)))
+    }
+
+    /// Like [`Pipelane::filter_pipe_n`], in order.
+    /// Output keeps input order. One slow input holds back later output, and
+    /// each batch costs a reply channel and extra thread handoffs, so prefer
+    /// [`stream_batched`] when the work per item is small.
+    /// Zero lanes uses one worker.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let odd = stream(1..=6).filter_pipe_ordered_n(2, |x| x % 2 == 1);
+    /// assert_eq!(odd.to_vec(), vec![1, 3, 5]);
+    /// ```
+    pub fn filter_pipe_ordered_n<F>(self, lanes: usize, pred: F) -> Pipelane<T>
+    where
+        F: Fn(&T) -> bool + Send + Sync + 'static,
+    {
+        self.ordered_stage(lanes, move |x, emit| !pred(&x) || emit(x))
+    }
+
+    /// Like [`Pipelane::flat_pipe_n`], in order.
+    /// Output keeps input order. One slow input holds back later output, and
+    /// each batch costs a reply channel and extra thread handoffs, so prefer
+    /// [`stream_batched`] when the work per item is small.
+    /// Zero lanes uses one worker.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let pairs = stream(vec![1, 2]).flat_pipe_ordered_n(2, |x| vec![x, x]);
+    /// assert_eq!(pairs.to_vec(), vec![1, 1, 2, 2]);
+    /// ```
+    pub fn flat_pipe_ordered_n<U, I, F>(self, lanes: usize, f: F) -> Pipelane<U>
+    where
+        U: Send + 'static,
+        I: IntoIterator<Item = U>,
+        F: Fn(T) -> I + Send + Sync + 'static,
+    {
+        self.ordered_stage(lanes, move |x, emit| {
             for value in f(x) {
                 if !emit(value) {
                     return false;
@@ -1312,5 +1483,116 @@ mod tests {
             stream(1_u64..).tee(vec![bad, same]).count()
         });
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"early boom"));
+    }
+
+    /// Two lanes where input 0 cannot finish until input 1 has.
+    fn second_finishes_first() -> impl Fn(u32) -> u32 + Send + Sync + 'static {
+        let (release, wait) = bounded::<()>(1);
+        move |x| {
+            if x == 0 {
+                wait.recv_timeout(Duration::from_secs(5)).expect("released");
+            } else if x == 1 {
+                release.send(()).expect("receiver alive");
+            }
+            x
+        }
+    }
+
+    #[test]
+    fn ordered_stage_restores_order_when_later_work_finishes_first() {
+        let values = completes_within(|| {
+            stream(0..100_u32)
+                .pipe_ordered_n(2, second_finishes_first())
+                .to_vec()
+        });
+        assert_eq!(values, (0..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn ordered_stages_match_a_serial_pass_for_any_batch_size() {
+        for batch in [0, 1, 7, 1_000, usize::MAX] {
+            let values = completes_within(move || {
+                stream_batched(0..500_u32, batch)
+                    .filter_pipe_ordered_n(3, |x| x % 3 != 0)
+                    .flat_pipe_ordered_n(4, |x| (0..x % 5).map(move |i| (x, i)))
+                    .to_vec()
+            });
+            let want: Vec<_> = (0..500_u32)
+                .filter(|x| x % 3 != 0)
+                .flat_map(|x| (0..x % 5).map(move |i| (x, i)))
+                .collect();
+            assert_eq!(values, want, "batch {batch}");
+        }
+    }
+
+    #[test]
+    fn ordered_stage_cancels_infinite_sources_and_expansions() {
+        let (sparse, expanding) = completes_within(|| {
+            (
+                stream(1_u64..)
+                    .filter_pipe_ordered_n(3, |x| *x <= 3)
+                    .first_n(3),
+                stream(1_u64..)
+                    .flat_pipe_ordered_n(3, std::iter::repeat)
+                    .first_n(4),
+            )
+        });
+        assert_eq!(sparse, vec![1, 2, 3]);
+        assert_eq!(expanding, vec![1; 4]);
+    }
+
+    #[test]
+    fn ordered_stage_panic_delivers_only_a_prefix() {
+        for _ in 0..50 {
+            let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+            let payload = panics_within(move || {
+                stream(0..10_000_u32)
+                    .pipe_ordered_n(4, |x| {
+                        assert!(x != 200, "ordered boom");
+                        x
+                    })
+                    .for_each(|x| seen_tx.send(x).expect("receiver alive"));
+            });
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"ordered boom"));
+            let seen: Vec<u32> = seen_rx.try_iter().collect();
+            assert!(seen.len() <= 200);
+            assert!(seen.iter().copied().eq(0..seen.len() as u32));
+        }
+    }
+
+    #[test]
+    fn dropping_an_ordered_pipeline_stops_it() {
+        let (alive, exited) = bounded::<()>(0);
+        drop(stream(1_u64..).filter_pipe_ordered_n(3, move |_| {
+            let _keep = &alive;
+            false
+        }));
+        assert_exits(&exited);
+    }
+
+    #[test]
+    fn ordered_stage_keeps_order_inside_a_tee_branch() {
+        let values = completes_within(|| {
+            let branch: Branch<u32, u32> = Box::new(|p| p.pipe_ordered_n(4, |x| x));
+            stream(0..1_000_u32).tee(vec![branch]).to_vec()
+        });
+        assert_eq!(values, (0..1_000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cancelling_an_ordered_expansion_releases_every_worker() {
+        for _ in 0..50 {
+            let (alive, exited) = bounded::<()>(0);
+            let values = completes_within(move || {
+                stream(1_u64..)
+                    .flat_pipe_ordered_n(3, move |x| {
+                        let _keep = &alive;
+                        std::iter::repeat(x)
+                    })
+                    .first_n(200)
+            });
+            assert_eq!(values, vec![1; 200]);
+            assert_exits(&exited);
+        }
     }
 }

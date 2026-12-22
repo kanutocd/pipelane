@@ -37,7 +37,7 @@ fn source(batch: usize, alive: Sender<()>) -> P {
 fn grow(mut p: P, rng: &mut Rng, depth: u8, alive: &Sender<()>) -> P {
     for _ in 0..rng.below(4) {
         let token = alive.clone();
-        p = match rng.below(if depth < 2 { 5 } else { 4 }) {
+        p = match rng.below(if depth < 2 { 7 } else { 6 }) {
             0 => p.pipe(move |x| {
                 let _keep = &token;
                 x
@@ -51,6 +51,14 @@ fn grow(mut p: P, rng: &mut Rng, depth: u8, alive: &Sender<()>) -> P {
                 x % 2 == 0 || *x > 10
             }),
             3 => p.flat_pipe_n(1, move |x| {
+                let _keep = &token;
+                vec![x, x]
+            }),
+            4 => p.pipe_ordered_n(3, move |x| {
+                let _keep = &token;
+                x
+            }),
+            5 => p.flat_pipe_ordered_n(2, move |x| {
                 let _keep = &token;
                 vec![x, x]
             }),
