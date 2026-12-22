@@ -1,6 +1,6 @@
 [package]
 name          = "pipelane"
-version       = "0.4.0"
+version       = "0.4.1"
 edition       = "2021"
 rust-version  = "1.75"
 description   = "Shell-pipeline-style DSL over persistent worker threads, inspired by ko1/ractor-pipeline"

@@ -13,7 +13,7 @@ For contributors and coding agents. Read `AGENTS.md` first; it wins where the tw
 
 ## Status
 
-- [ ] Phase 1: harden `tee` and cancellation
+- [X] Phase 1: harden `tee` and cancellation
 - [ ] Phase 2: ordered multi-lane stages
 - [ ] Phase 3: `Result` items
 - [ ] Phase 4: log fan-out example
@@ -22,12 +22,12 @@ For contributors and coding agents. Read `AGENTS.md` first; it wins where the tw
 
 Do the four items in order, as three releases. Each builds on the one before: stable cancellation, then ordering, then “first error” semantics that mean something, then an example that shows all three.
 
-| Phase | Delivers | Release | Core change |
-| --- | --- | --- | --- |
-| 1 | Hardened `tee` and cancellation | 0.4.1 | Small |
-| 2 | Ordered multi-lane stages | 0.5.0 | New stage helper |
-| 3 | `Result` handling | 0.5.0 | New methods only |
-| 4 | Log fan-out example | 0.5.0 | None |
+| Phase | Delivers                        | Release | Core change      |
+|-------|---------------------------------|---------|------------------|
+| 1     | Hardened `tee` and cancellation | 0.4.1   | Small            |
+| 2     | Ordered multi-lane stages       | 0.5.0   | New stage helper |
+| 3     | `Result` handling               | 0.5.0   | New methods only |
+| 4     | Log fan-out example             | 0.5.0   | None             |
 
 Rules for every phase: MSRV 1.75, no new runtime dependencies, no `unsafe`, a doctest for each public method, a timeout on any test that could hang, and a CHANGELOG entry.
 
@@ -66,12 +66,12 @@ Note that `tee` still merges branches unordered. Ordering applies within a stage
 
 `pipe` can already produce `Pipelane<Result<T, E>>`. Add what is missing on that type:
 
-| Method | Behavior |
-| --- | --- |
+| Method                 | Behavior                                            |
+|------------------------|-----------------------------------------------------|
 | `try_pipe_n(lanes, f)` | Applies `f` to `Ok` values and passes `Err` through |
-| `try_to_vec()` | Returns all values, or the first error to arrive |
-| `try_reduce(init, f)` | Folds until the first error |
-| `try_for_each(f)` | Runs until the first error from the stream or `f` |
+| `try_to_vec()`         | Returns all values, or the first error to arrive    |
+| `try_reduce(init, f)`  | Folds until the first error                         |
+| `try_for_each(f)`      | Runs until the first error from the stream or `f`   |
 
 On the first error the terminal cancels the pipeline through the path `first_n` already uses. No core change is needed.
 
