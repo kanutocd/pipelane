@@ -70,29 +70,44 @@ fn batch_buffer<T>(batch_size: usize) -> Vec<T> {
 struct Shared {
     /// Raised when the pipeline stops early or a stage worker panics.
     cancelled: AtomicBool,
-    /// Numbers stages for thread names.
+    /// Numbers stages and `tee`s in build order; the source is 0.
     stages: AtomicUsize,
-    /// Separately created pipelines merged in by `tee`; cancelled with this one.
-    linked: Mutex<Vec<Arc<Shared>>>,
+    /// Threads numbered below this feed only closed `tee` branches.
+    stopped_below: AtomicUsize,
+    /// Separately created pipelines merged in by `tee`, with that `tee`'s number.
+    linked: Mutex<Vec<(usize, Arc<Shared>)>>,
 }
 
 impl Shared {
+    /// Stop everything.
     fn cancel(&self) {
         let linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancelled.store(true, Ordering::Release);
-        linked.iter().for_each(|other| other.cancel());
+        linked.iter().for_each(|(_, other)| other.cancel());
     }
 
-    fn link(&self, other: Arc<Shared>) {
+    /// Stop only what was built before the `tee` numbered `tee`.
+    fn stop_before(&self, tee: usize) {
+        let linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stopped_below.fetch_max(tee, Ordering::AcqRel);
+        for (number, other) in linked.iter() {
+            if *number < tee {
+                other.cancel();
+            }
+        }
+    }
+
+    fn link(&self, tee: usize, other: Arc<Shared>) {
         let mut linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.is_cancelled() {
+        if self.is_stopped(tee) {
             other.cancel();
         }
-        linked.push(other);
+        linked.push((tee, other));
     }
 
-    fn is_cancelled(&self) -> bool {
+    fn is_stopped(&self, number: usize) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || number < self.stopped_below.load(Ordering::Acquire)
     }
 }
 
@@ -224,7 +239,7 @@ where
     let h = spawn("pl-source".into(), move || {
         let mut batch = batch_buffer(batch_size);
         for item in src {
-            if source_shared.is_cancelled() {
+            if source_shared.is_stopped(0) {
                 return;
             }
             batch.push(item);
@@ -279,13 +294,13 @@ impl<T: Send + 'static> Pipelane<T> {
             handles.push(spawn(format!("pl-{stage}-{lane}"), move || {
                 let _guard = PanicGuard(&shared);
                 for input_batch in rx {
-                    if shared.is_cancelled() {
+                    if shared.is_stopped(stage) {
                         break;
                     }
                     let mut output_batch = batch_buffer(batch_size);
                     let mut cancelled = false;
                     for item in input_batch {
-                        if shared.is_cancelled() {
+                        if shared.is_stopped(stage) {
                             cancelled = true;
                             break;
                         }
@@ -421,11 +436,13 @@ impl<T: Send + 'static> Pipelane<T> {
             guard,
         } = self;
         let (out_tx, out_rx) = bounded(CAP);
+        // Taken before the branches are built, so their stages number higher.
+        let tee = shared.stages.fetch_add(1, Ordering::Relaxed) + 1;
         if branches.is_empty() {
             // Nothing to broadcast to: cancel upstream and return an empty,
             // already-closed pipeline instead of draining the source.
             if guard.is_some() {
-                shared.cancel();
+                shared.stop_before(tee);
             }
             drop(rx);
             drop(out_tx);
@@ -461,7 +478,7 @@ impl<T: Send + 'static> Pipelane<T> {
             // running, and cancel it when this one is cancelled.
             if let Some(other) = branch_guard.and_then(|mut guard| guard.0.take()) {
                 if !Arc::ptr_eq(&other, &shared) {
-                    shared.link(other);
+                    shared.link(tee, other);
                 }
             }
 
@@ -483,7 +500,7 @@ impl<T: Send + 'static> Pipelane<T> {
         handles.push(spawn("pl-tee-cast".into(), move || {
             let _guard = PanicGuard(&cast_shared); // `T::clone` may panic
             for input_batch in rx {
-                if cast_shared.is_cancelled() {
+                if cast_shared.is_stopped(tee) {
                     return;
                 }
                 // Drop branches that have closed their input; feed the rest.
@@ -502,7 +519,7 @@ impl<T: Send + 'static> Pipelane<T> {
                 }
                 if branch_txs.is_empty() {
                     if !in_branch {
-                        cast_shared.cancel();
+                        cast_shared.stop_before(tee);
                     }
                     return;
                 }
@@ -1136,7 +1153,7 @@ mod tests {
     fn separately_created_branch_pipeline_delivers_all_values() {
         let count = completes_within(|| {
             let other: Branch<u32, u32> = Box::new(|_| stream(0..10_000).pipe(|x| x));
-            stream(Vec::new()).tee(vec![other]).count()
+            stream(vec![1]).tee(vec![other]).count()
         });
         assert_eq!(count, 10_000);
     }
@@ -1166,5 +1183,45 @@ mod tests {
         });
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"after tee"));
         assert_exits(&exited);
+    }
+
+    #[test]
+    fn stages_after_tee_survive_every_branch_ignoring_input() {
+        for _ in 0..20 {
+            let count = completes_within(|| {
+                let a: Branch<u32, u32> = Box::new(|_| stream(0..1_000));
+                let b: Branch<u32, u32> = Box::new(|_| stream(vec![1, 2]));
+                stream(vec![0]).tee(vec![a, b]).pipe(|x| x).count()
+            });
+            assert_eq!(count, 1_002);
+        }
+    }
+
+    #[test]
+    fn closed_tee_cancels_a_sparse_branch_of_an_earlier_tee() {
+        let (sparse, exited) = sparse_pipeline();
+        let count = completes_within(move || {
+            let early: Branch<u64, u64> = Box::new(move |_| sparse);
+            let pass: Branch<u64, u64> = Box::new(|p| p);
+            let ignore: Branch<u64, u64> = Box::new(|_| stream(vec![7]));
+            stream(vec![1_u64])
+                .tee(vec![early, pass])
+                .tee(vec![ignore])
+                .count()
+        });
+        assert_eq!(count, 1);
+        assert_exits(&exited);
+    }
+
+    #[test]
+    fn tee_after_an_empty_tee_keeps_its_branch_output() {
+        let count = completes_within(|| {
+            let other: Branch<u32, u32> = Box::new(|_| stream(0..1_000).pipe(|x| x));
+            stream(vec![1_u32])
+                .tee(Vec::<Branch<u32, u32>>::new())
+                .tee(vec![other])
+                .count()
+        });
+        assert_eq!(count, 1_000);
     }
 }

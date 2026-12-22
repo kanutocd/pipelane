@@ -10,7 +10,7 @@ A sync&colorhronous Rust pipeline DSL built on persistent worker threads and bou
 
 ```toml
 [dependencies]
-pipelane = "0.2"
+pipelane = "0.4"
 ```
 
 ```rust

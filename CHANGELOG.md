@@ -6,6 +6,7 @@
 
 - Breaking: dropping an unconsumed `Pipelane` now cancels its work. Fire-and-forget pipelines that relied on running to completion must be consumed with a terminal method.
 - Fix: a separately created pipeline returned by a `tee` branch is now cancelled with the outer pipeline.
+- Fix: when every `tee` branch ignored its input, stages after `tee` (and in 0.4.0 development, separately created branch pipelines) were cancelled and their values lost. Only work before the `tee` now stops.
 
 ## 0.3.1
 

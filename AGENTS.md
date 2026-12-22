@@ -67,6 +67,7 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
 4. **No detached threads.** Every spawned thread's handle goes into `handles` and is joined by a
    terminal operation. Dropping an unconsumed pipeline cancels without joining. `tee` branch
    inputs must not carry a cancel-on-drop guard.
+   When every branch input closes, stop only threads numbered before that `tee`.
 5. **Single-lane stages preserve order. Multi-lane stages do not.** Document this on every
    public method that takes `lanes`.
 6. **Closures are `Send + Sync + 'static`.** This is the Rust replacement for Ruby's Ractor
