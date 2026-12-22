@@ -1,9 +1,9 @@
 # pipelane
 
-[![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/pipelane/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/pipelane/actions/workflows/ci.yml) [![Crates.io License](https://img.shields.io/crates/l/pipelane.svg)](https://crates.io/crates/pipelane) [![Docs.rs](https://docs.rs/pipelane/badge.svg)](https://docs.rs/pipelane) [![Crates.io](https://img.shields.io/crates/v/pipelane?label=pipelane&logo=rust&color=39683)](https://crates.io/crates/pipelane)
+[![Crates.io](https://img.shields.io/crates/v/pipelane?label=pipelane&logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![MSRV](https://img.shields.io/crates/msrv/pipelane?logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![docs.rs](https://img.shields.io/docsrs/pipelane?logo=rust&color=B7410E&logoColor=orange)](https://docs.rs/pipelane) [![Crates.io License](https://img.shields.io/crates/l/pipelane?logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/pipelane/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/pipelane/actions/workflows/ci.yml) 
 
 
-A synchronous Rust pipeline DSL built on persistent worker threads and bounded channels.
+A sync&colorhronous Rust pipeline DSL built on persistent worker threads and bounded channels.
 
 `pipelane` is a Rust port of the Unix shell pipeline-inspired DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
 
@@ -37,8 +37,6 @@ assert_eq!(total, 60);
 - Stage closures must be `Send + Sync + 'static`. Single-lane stages preserve order; multi-lane stages and `tee` output do not.
 - `first_n` returns up to the requested count, then closes the downstream channel to cancel upstream work. This supports finite prefixes of infinite sources such as `stream(1..)`.
 - Terminal operations join pipeline threads. Stage panics are re-raised in the caller after cleanup, and a panic in one lane stops that stage's other lanes after their current item; a panic in a `reduce` callback is also re-raised after workers are joined. Cancellation is checked between items and on each send, so a source iterator blocked in `next()` delays shutdown until it returns.
-
-Dropping a pipeline without consuming it cancels its work without waiting for the threads to exit.
 
 This crate is synchronous and thread-based. It does not currently provide ordered multi-lane output.
 
