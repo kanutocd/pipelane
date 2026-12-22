@@ -52,7 +52,7 @@ use crossbeam_channel::{bounded, Receiver};
 use std::fmt;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 /// Channel capacity between stages (backpressure).
@@ -76,6 +76,10 @@ struct Shared {
     stopped_below: AtomicUsize,
     /// Separately created pipelines merged in by `tee`, with that `tee`'s number.
     linked: Mutex<Vec<(usize, Arc<Shared>)>>,
+    /// Set when a stage worker of this pipeline panicked.
+    panicked: AtomicBool,
+    /// The pipeline this one was merged into, so a panic can reach it.
+    parent: Mutex<Weak<Shared>>,
 }
 
 impl Shared {
@@ -97,12 +101,29 @@ impl Shared {
         }
     }
 
-    fn link(&self, tee: usize, other: Arc<Shared>) {
-        let mut linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.is_stopped(tee) {
-            other.cancel();
+    /// Cancel this pipeline and every pipeline it was merged into.
+    fn panic(&self) {
+        self.panicked.store(true, Ordering::Release);
+        self.cancel();
+        let parent = self.parent.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(parent) = parent.upgrade() {
+            parent.panic();
         }
-        linked.push((tee, other));
+    }
+
+    fn link(self: &Arc<Self>, tee: usize, other: Arc<Shared>) {
+        *other.parent.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(self);
+        {
+            let mut linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.is_stopped(tee) {
+                other.cancel();
+            }
+            linked.push((tee, Arc::clone(&other)));
+        }
+        // The other pipeline may have panicked before it was linked.
+        if other.panicked.load(Ordering::Acquire) {
+            self.panic();
+        }
     }
 
     fn is_stopped(&self, number: usize) -> bool {
@@ -129,7 +150,7 @@ struct PanicGuard<'a>(&'a Shared);
 impl Drop for PanicGuard<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.0.cancel();
+            self.0.panic();
         }
     }
 }
@@ -1263,5 +1284,33 @@ mod tests {
             stream(vec![1_u32]).tee(vec![branch]).to_vec()
         });
         assert_eq!(values, vec![5]);
+    }
+
+    #[test]
+    fn panic_in_a_separate_branch_pipeline_cancels_the_outer_one() {
+        let payload = panics_within(|| {
+            let bad: Branch<u64, u64> =
+                Box::new(|_| stream(1_u64..).pipe(|_| -> u64 { panic!("separate boom") }));
+            let same: Branch<u64, u64> = Box::new(|p| p);
+            stream(1_u64..).tee(vec![bad, same]).count()
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"separate boom"));
+    }
+
+    #[test]
+    fn panic_before_linking_still_cancels_the_outer_pipeline() {
+        let (alive, exited) = bounded::<()>(0);
+        let bad = stream(vec![1_u64]).pipe(move |_| -> u64 {
+            let _keep = &alive;
+            panic!("early boom")
+        });
+        // The worker has unwound once its closure is dropped.
+        assert_exits(&exited);
+        let payload = panics_within(move || {
+            let bad: Branch<u64, u64> = Box::new(move |_| bad);
+            let same: Branch<u64, u64> = Box::new(|p| p);
+            stream(1_u64..).tee(vec![bad, same]).count()
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"early boom"));
     }
 }

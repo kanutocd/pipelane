@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: a panic inside a separately created `tee` branch pipeline now cancels the outer pipeline, so it reaches the caller even on an unbounded source.
 - Calling a terminal method on a `tee` branch input now panics with a message instead of deadlocking.
 
 ## 0.4.0
