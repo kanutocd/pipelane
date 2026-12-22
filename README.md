@@ -1,6 +1,7 @@
 # pipelane
 
-[![Crates.io](https://img.shields.io/crates/v/pipelane?label=pipelane&logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![MSRV](https://img.shields.io/crates/msrv/pipelane?logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![docs.rs](https://img.shields.io/docsrs/pipelane?logo=rust&color=B7410E&logoColor=orange)](https://docs.rs/pipelane) [![Crates.io License](https://img.shields.io/crates/l/pipelane?logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/pipelane/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/pipelane/actions/workflows/ci.yml) 
+[![Crates.io](https://img.shields.io/crates/v/pipelane?label=pipelane&logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![MSRV](https://img.shields.io/crates/msrv/pipelane?logo=rust&logoColor=orange&color=B7410E)](https://crates.io/crates/pipelane) [![docs.rs](https://img.shields.io/docsrs/pipelane?logo=rust&color=B7410E&logoColor=orange)](https://docs.rs/pipelane) [![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/pipelane/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/pipelane/actions/workflows/ci.yml) [![GitHub License](https://img.shields.io/github/license/kanutocd/pipelane?logoColor=white&logo=opensourceinitiative)](LICENSE.txt)
+
 
 
 A sync&colorhronous Rust pipeline DSL built on persistent worker threads and bounded channels.
