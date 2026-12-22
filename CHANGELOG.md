@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `try_pipe_n`, `try_to_vec`, `try_reduce` and `try_for_each` for pipelines of `Result` items.
 - Add `pipe_ordered_n`, `filter_pipe_ordered_n` and `flat_pipe_ordered_n`: multi-lane stages that keep input order.
 
 ## 0.4.1

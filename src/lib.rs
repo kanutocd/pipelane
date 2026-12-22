@@ -43,6 +43,8 @@
 //! cannot be interrupted. Dropping an unconsumed pipeline raises the same flag.
 //!
 //! Multi-lane output is unordered, except from the `*_ordered_n` stages.
+//! `Result` items have `try_*` methods that stop at the first error.
+//!
 //! [`stream_batched`] can group source values
 //! into bounded-channel messages while stage closures still receive one value.
 
@@ -852,6 +854,129 @@ impl<T: Send + 'static> Pipelane<T> {
     }
 }
 
+/// Methods for pipelines that carry `Result` items.
+///
+/// The `try_*` terminals return the first error to **arrive** and cancel the
+/// rest of the pipeline. That is the first in source order only if every
+/// earlier stage preserves order: single-lane or `*_ordered_n` stages, and no
+/// `tee`. For an ordered multi-lane step, use
+/// `pipe_ordered_n(lanes, move |item| item.and_then(&f))`.
+///
+/// Like [`Pipelane::first_n`], they still wait for a source blocked inside
+/// `next()`.
+impl<T: Send + 'static, E: Send + 'static> Pipelane<Result<T, E>> {
+    /// Apply `f` to `Ok` values and pass errors through, on `lanes` workers.
+    /// Zero lanes uses one worker; multiple lanes may reorder output.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let values = stream(vec!["1", "2"])
+    ///     .pipe(|s| s.parse::<u32>())
+    ///     .try_pipe_n(1, |n| Ok(n * 10))
+    ///     .try_to_vec();
+    /// assert_eq!(values, Ok(vec![10, 20]));
+    /// ```
+    pub fn try_pipe_n<U, F>(self, lanes: usize, f: F) -> Pipelane<Result<U, E>>
+    where
+        U: Send + 'static,
+        F: Fn(T) -> Result<U, E> + Send + Sync + 'static,
+    {
+        self.pipe_n(lanes, move |item| item.and_then(&f))
+    }
+
+    /// Collect every `Ok` value, or return the first error to arrive.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let result = stream(1_u32..)
+    ///     .pipe(|n| if n < 3 { Ok(n) } else { Err("too big") })
+    ///     .try_to_vec();
+    /// assert_eq!(result, Err("too big"));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Re-raises a stage panic, which takes precedence over an error.
+    pub fn try_to_vec(self) -> Result<Vec<T>, E> {
+        self.try_fold(Vec::new(), |mut values, value| {
+            values.push(value);
+            Ok(values)
+        })
+    }
+
+    /// Fold `Ok` values until the stream ends or an error arrives.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let numbers = stream(vec!["1", "2"]).pipe(|s| s.parse::<u32>());
+    /// assert_eq!(numbers.try_reduce(0, |sum, n| sum + n), Ok(3));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Re-raises a panic from `f` or a stage, which takes precedence over an error.
+    pub fn try_reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> Result<A, E> {
+        self.try_fold(init, |acc, value| Ok(f(acc, value)))
+    }
+
+    /// Run `f` for each `Ok` value until the stream or `f` returns an error.
+    ///
+    /// ```
+    /// use pipelane::stream;
+    /// let mut seen = Vec::new();
+    /// let result = stream(1_u32..)
+    ///     .pipe(Ok::<u32, &str>)
+    ///     .try_for_each(|n| {
+    ///         seen.push(n);
+    ///         if n < 2 { Ok(()) } else { Err("enough") }
+    ///     });
+    /// assert_eq!(result, Err("enough"));
+    /// assert_eq!(seen, vec![1, 2]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Re-raises a panic from `f` or a stage, which takes precedence over an error.
+    pub fn try_for_each(self, mut f: impl FnMut(T) -> Result<(), E>) -> Result<(), E> {
+        self.try_fold((), |(), value| f(value))
+    }
+
+    fn try_fold<A>(self, init: A, mut f: impl FnMut(A, T) -> Result<A, E>) -> Result<A, E> {
+        self.assert_not_branch_input();
+        let Pipelane {
+            rx,
+            handles,
+            shared,
+            ..
+        } = self;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut acc = init;
+            for batch in rx.iter() {
+                for item in batch {
+                    acc = f(acc, item?)?;
+                }
+            }
+            Ok(acc)
+        }));
+        // Stop stages that have nothing left to send before joining them.
+        if !matches!(result, Ok(Ok(_))) {
+            shared.cancel();
+        }
+        drop(rx);
+
+        match result {
+            Ok(outcome) => {
+                Self::finish(handles);
+                outcome
+            }
+            Err(panic) => {
+                let _ = catch_unwind(AssertUnwindSafe(|| Self::finish(handles)));
+                resume_unwind(panic)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1594,5 +1719,117 @@ mod tests {
             assert_eq!(values, vec![1; 200]);
             assert_exits(&exited);
         }
+    }
+
+    /// A source that yields `Err(n)` for `n == bad` and `Ok(n)` otherwise.
+    fn failing_at(bad: u32) -> Pipelane<Result<u32, u32>> {
+        stream(0..100_u32).pipe(move |n| if n == bad { Err(n) } else { Ok(n) })
+    }
+
+    #[test]
+    fn try_terminals_report_an_error_at_any_position() {
+        for bad in [0, 50, 99] {
+            let (values, sum, seen) = completes_within(move || {
+                let mut seen = Vec::new();
+                let values = failing_at(bad).try_to_vec();
+                let sum = failing_at(bad).try_reduce(0, |a, n| a + n);
+                let each = failing_at(bad).try_for_each(|n| {
+                    seen.push(n);
+                    Ok(())
+                });
+                assert_eq!(each, Err(bad));
+                (values, sum, seen)
+            });
+            assert_eq!(values, Err(bad));
+            assert_eq!(sum, Err(bad));
+            assert_eq!(seen, (0..bad).collect::<Vec<_>>());
+        }
+        let all = completes_within(|| failing_at(100).try_to_vec());
+        assert_eq!(all, Ok((0..100).collect()));
+    }
+
+    #[test]
+    fn try_pipe_n_skips_errors_and_keeps_the_first_in_order_when_ordered() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let result = completes_within(move || {
+            stream(vec![Ok::<u32, u32>(1), Err(2)])
+                .try_pipe_n(0, move |n| {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Ok(n)
+                })
+                .try_to_vec()
+        });
+        assert_eq!(result, Err(2));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let first = completes_within(|| {
+            stream(0..1_000_u32)
+                .pipe_ordered_n(4, |n| if n % 100 == 7 { Err(n) } else { Ok(n) })
+                .try_to_vec()
+        });
+        assert_eq!(first, Err(7));
+    }
+
+    #[test]
+    fn try_terminals_cancel_an_infinite_source_behind_a_sparse_stage() {
+        let (alive, exited) = bounded::<()>(0);
+        let result = completes_within(move || {
+            stream(1_u64..)
+                .filter_pipe_n(2, move |n| {
+                    let _keep = &alive;
+                    *n == 1
+                })
+                .pipe(Err::<u64, u64>)
+                .try_to_vec()
+        });
+        assert_eq!(result, Err(1));
+        assert_exits(&exited);
+    }
+
+    #[test]
+    fn try_terminals_accept_an_io_result_source() {
+        let result = completes_within(|| {
+            let lines = std::io::BufRead::lines(&b"ok\n\xff\nlater\n"[..]);
+            stream(lines).try_to_vec()
+        });
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::InvalidData)
+        );
+    }
+
+    #[test]
+    fn try_for_each_callback_panic_cancels_and_is_reraised() {
+        let payload = panics_within(|| {
+            let _: Result<(), ()> = stream(1_u64..)
+                .pipe(Ok::<u64, ()>)
+                .try_for_each(|_| panic!("callback boom"));
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"callback boom"));
+    }
+
+    #[test]
+    fn stage_panic_after_an_error_takes_precedence() {
+        let (started_tx, started_rx) = bounded::<()>(1);
+        let cancel_flag = Arc::new(std::sync::OnceLock::<Arc<Shared>>::new());
+        let flag = Arc::clone(&cancel_flag);
+        let payload = panics_within(move || {
+            let pipeline = stream(0..2_u32).pipe_n(2, move |n| {
+                if n == 0 {
+                    started_rx.recv().expect("sibling started");
+                    return Err::<u32, u32>(n);
+                }
+                started_tx.send(()).expect("receiver alive");
+                // Panic only once the terminal has seen the error and cancelled.
+                while !flag.get().is_some_and(|shared| shared.is_stopped(1)) {
+                    thread::yield_now();
+                }
+                panic!("late boom");
+            });
+            assert!(cancel_flag.set(Arc::clone(&pipeline.shared)).is_ok());
+            let _ = pipeline.try_to_vec();
+        });
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"late boom"));
     }
 }

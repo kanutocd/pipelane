@@ -13,7 +13,7 @@ Add configuration later, only if a real workload needs it.
 ### Thread spawn failure
 
 - **Decision:** keep panicking, with a clear message and a `# Panics` section.
-- **Deferred:** record the error and return it from `try_*` terminals. Avoids the panic but adds a parallel set of methods.
+- **Deferred:** record the error and return it from `checked_*` terminals (the `try_*` names are used for `Result` items). Avoids the panic but adds a parallel set of methods.
 - **Revisit when:** a user needs to recover from thread exhaustion, for example in a long-running service that builds many pipelines.
 
 ## Known limitations
