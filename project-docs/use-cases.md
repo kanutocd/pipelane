@@ -11,8 +11,8 @@ Pipelane is an in-process pipeline library. It is not a distributed job runner, 
 A typical Pipelane workflow has three parts:
 
 1. **Source:** `stream(iter)` or `stream_batched(iter, batch_size)` feeds values into the pipeline.
-2. **Stages:** `pipe`, `pipe_n`, `filter_pipe_n`, `flat_pipe_n`, and `tee` transform, filter, expand, or branch the values.
-3. **Terminal operation:** `reduce`, `for_each`, `to_vec`, `count`, or `first_n` consumes the output and joins the pipeline's worker threads.
+2. **Stages:** `pipe`, `pipe_n`, `filter_pipe_n`, `flat_pipe_n`, their `*_ordered_n` forms, and `tee` transform, filter, expand, or branch the values.
+3. **Terminal operation:** `reduce`, `for_each`, `to_vec`, `count`, `first_n`, or a `try_*` method consumes the output and joins the pipeline's worker threads.
 
 For example:
 
@@ -46,7 +46,9 @@ The source feeder and pipeline stages communicate through bounded channels. A st
 | `count()`                          | Count all outputs                                            | Not applicable                         |
 | `first_n(n)`                       | Collect up to `n` outputs and cancel upstream work           | Returns whichever outputs arrive first |
 
-A lane count of zero is treated as one. The `_n` methods with more than one lane do not guarantee output order. If order matters, use a single-lane stage or carry an index and restore order explicitly.
+A lane count of zero is treated as one. The `_n` methods with more than one lane do not guarantee output order. If order matters, use a single-lane stage or the `*_ordered_n` forms (`pipe_ordered_n`, `filter_pipe_ordered_n`, `flat_pipe_ordered_n`). These hold later output back behind a slow item.
+
+For `Result` items, `try_pipe_n` maps the `Ok` values, and `try_to_vec`, `try_reduce` and `try_for_each` stop at the first error to arrive.
 
 ## 2. Practical application patterns
 
@@ -284,10 +286,11 @@ Ordering rules are simple:
 
 - `pipe` uses one worker and preserves input order.
 - `pipe_n`, `filter_pipe_n`, and `flat_pipe_n` may reorder output when configured with more than one lane.
+- `pipe_ordered_n`, `filter_pipe_ordered_n`, and `flat_pipe_ordered_n` preserve input order with any number of lanes.
 - `tee` merges branch outputs, so the merged order is unspecified.
 - `reduce`, `for_each`, `to_vec`, and `first_n` consume the order in which values reach the terminal operation.
 
-If final placement matters, carry a sequence number or key with each item and use it to restore the required order, as in the row-rendering example.
+If output must follow input order, use an `*_ordered_n` stage. If only final placement matters, you can instead carry a sequence number or key with each item and use it to restore the required order, as in the row-rendering example.
 
 ## 5. Cancellation and panics
 
@@ -295,7 +298,7 @@ Pipelane uses channel closure for cancellation. When a terminal operation such a
 
 Terminal operations join the pipeline's worker threads. If a stage panics, the panic is propagated to the caller after thread cleanup. A panic in a `reduce` callback is also propagated after pipeline threads are joined.
 
-Applications should still define their own policy for recoverable item-level errors. For example, a parsing stage may return `Option<Record>` or `Result<Record, Error>` and a later stage can filter or classify those values. A panic is not a substitute for ordinary input validation or error handling.
+Applications should still define their own policy for recoverable item-level errors. For example, a parsing stage may return `Option<Record>` or `Result<Record, Error>` and a later stage can filter or classify those values. On a pipeline of `Result` items, the `try_*` terminals stop at the first error to arrive and cancel the rest. A panic is not a substitute for ordinary input validation or error handling.
 
 ## 6. When Pipelane is a good fit
 
@@ -306,7 +309,7 @@ Pipelane is worth considering when:
 - One or more stages perform enough work to benefit from concurrent workers.
 - Bounded queues and backpressure are useful.
 - A synchronous, in-process design is appropriate.
-- The application can tolerate unordered results from multi-lane stages, or can restore order using keys.
+- The application can tolerate unordered results from multi-lane stages, or can use the `*_ordered_n` stages.
 
 Examples include log and event processing, batch validation, CPU-heavy transformations, independent rendering jobs, document processing, numerical workloads, and streaming CLI utilities.
 
@@ -319,7 +322,7 @@ Pipelane is not the best default for every concurrent workload.
 | Very small per-item transformations              | Channel and thread coordination can cost more than the work itself. A normal iterator may be simpler.  |
 | Async network or file I/O                        | Pipelane is synchronous and thread-based, not an async runtime. Blocking I/O occupies a worker thread. |
 | Distributed processing                           | Pipelane runs within one process and does not distribute work across machines.                         |
-| Strict global ordering across parallel workers   | Multi-lane stages may reorder output; ordering must be restored by the application.                    |
+| Strict global ordering across parallel workers   | `*_ordered_n` stages keep order within a stage, but `tee` merges its branches unordered.             |
 | Dynamic worker scaling or workflow orchestration | Lane counts are selected when stages are built; Pipelane is not a scheduler or job orchestrator.       |
 | A single data-parallel operation                 | A data-parallel library such as Rayon may be a more direct fit.                                        |
 
@@ -337,6 +340,7 @@ The repository includes examples that demonstrate several of these patterns:
 | `examples/logstats.rs`   | Serial, chunked, and batched JSONL aggregation                                    |
 | `examples/logreport.rs`  | Processing generated or file-based JSONL input                                    |
 | `examples/benchmark.rs`  | Repeated comparisons of serial, per-item, and batched source processing           |
+| `examples/readme_bench.rs` | Ruby benchmark workloads with serial, Pipelane, and Rayon timings             |
 | `examples/vs_rayon.rs`   | A project benchmark example comparing map workloads with Rayon                    |
 
 These examples show how the current API can be used. They should not be read as universal performance claims: benchmark results depend on the machine, workload, lane count, batch size, and implementation details.
@@ -349,7 +353,7 @@ Pipelane deliberately keeps a small execution model:
 - Persistent OS worker threads for source and pipeline stages.
 - Bounded Crossbeam channels between stages.
 - Demand-driven workers sharing a stage input receiver.
-- Single-lane ordering, with no ordering guarantee for multi-lane output.
+- Ordering from single-lane and `*_ordered_n` stages; other multi-lane output is unordered.
 - In-process processing; no distributed execution.
 - Terminal operations run on the caller thread and join pipeline threads.
 

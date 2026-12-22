@@ -549,6 +549,12 @@ impl<T: Send + 'static> Pipelane<T> {
     /// [`stream_batched`] when the work per item is small.
     /// Zero lanes uses one worker.
     ///
+    /// While one batch is slow, a lane that finishes a later batch with output
+    /// waits for its turn before taking more work. Lanes keep going past
+    /// batches with no output until about 64 batches are queued, so lanes
+    /// beyond that number add nothing. The same applies to the other
+    /// `*_ordered_n` stages.
+    ///
     /// ```
     /// use pipelane::stream;
     /// assert_eq!(stream(vec![1, 2, 3]).pipe_ordered_n(2, |x| x * 2).to_vec(), vec![2, 4, 6]);

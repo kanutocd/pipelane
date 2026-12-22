@@ -42,8 +42,11 @@ A `Pipelane<T>` is a receiver plus the join handles of every thread that feeds i
   helper `stage()`: `lanes` worker threads share one MPMC `Receiver` and each pulls the next
   item only when it is free. This is the demand-driven scheduling. Do not replace it with a
   dispatcher that pushes work to workers. A `lanes` value of zero is normalized to one.
+- `pipe_ordered_n`, `filter_pipe_ordered_n` and `flat_pipe_ordered_n` are built by `ordered_stage()`:
+  a feeder gives each batch a reply channel, lanes share one job queue, and a collector drains the
+  replies in input order. With one lane it falls back to `stage()`.
 - `tee` broadcasts each item (`T: Clone`) to branch pipelines and merges their outputs.
-- Terminal operations (`reduce`, `for_each`, `to_vec`, `count`, `first_n`) run on the caller's
+- Terminal operations (`reduce`, `for_each`, `to_vec`, `count`, `first_n`, `try_to_vec`, `try_reduce`, `try_for_each`) run on the caller's
   thread, own the final `Receiver`, and join all threads at the end.
 - Channels are bounded (`CAP`). Bounded channels are what give backpressure. Do not make
   them unbounded.
@@ -126,9 +129,9 @@ Read it before changing capacity, batching or spawn-failure behavior.
 
 | Event | Stops |
 |---|---|
-| A terminal stops early (`first_n`, or its callback panics) | The whole pipeline, including separately created branch pipelines |
+| A terminal stops early (`first_n`, a `try_*` terminal on an error, or a callback panic) | The whole pipeline, including separately created branch pipelines |
 | An unconsumed pipeline is dropped | The same, without joining threads |
-| A stage worker panics | Its pipeline, and any pipeline it was merged into by `tee` |
+| A source or stage worker panics | Its pipeline, and any pipeline it was merged into by `tee` |
 | One `tee` branch closes its input | Nothing; the broadcaster skips that branch |
 | Every branch of a top-level `tee` closes its input | Only what was built before that `tee` |
 

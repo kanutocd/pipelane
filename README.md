@@ -4,7 +4,7 @@
 
 
 
-A sync&colorhronous Rust pipeline DSL built on persistent worker threads and bounded channels.
+A synchronous Rust pipeline DSL built on persistent worker threads and bounded channels.
 
 `pipelane` is a Rust port of the Unix shell pipeline-inspired DSL in [ko1/ractor-pipeline](https://github.com/ko1/ractor-pipeline), adapted to Rust threads and bounded channels. It does not aim for feature-for-feature compatibility.
 
@@ -29,6 +29,9 @@ assert_eq!(total, 60);
 - `stream(iter)` starts a feeder thread. Infinite iterators are supported when a terminal operation cancels early.
 - `pipe(f)` maps on one worker and preserves order.
 - `pipe_n(lanes, f)`, `filter_pipe_n(lanes, pred)`, and `flat_pipe_n(lanes, f)` use shared demand-driven workers. Multiple lanes may reorder output; `lanes == 0` uses one worker.
+- `stream_batched(iter, batch_size)` sends source values in groups; stage closures still receive one value at a time.
+- `pipe_ordered_n`, `filter_pipe_ordered_n`, and `flat_pipe_ordered_n` are the multi-lane forms that keep input order.
+- `try_pipe_n(lanes, f)` applies `f` to the `Ok` values of a `Result` pipeline and passes errors through.
 - `tee(vec![branches])` broadcasts cloned inputs to each branch and merges branch outputs in unspecified order; with no branches the result is empty and upstream is cancelled. A branch is a `Branch<T, U>` closure that accepts and returns a pipeline.
 - `reduce`, `for_each`, `to_vec`, and `count` consume the whole pipeline. `first_n(n)` takes up to `n` values and cancels upstream work.
 
