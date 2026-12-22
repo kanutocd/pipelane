@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Calling a terminal method on a `tee` branch input now panics with a message instead of deadlocking.
+
 ## 0.4.0
 
 - Breaking: dropping an unconsumed `Pipelane` now cancels its work. Fire-and-forget pipelines that relied on running to completion must be consumed with a terminal method.

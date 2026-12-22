@@ -18,8 +18,6 @@ Add configuration later, only if a real workload needs it.
 
 ## Known limitations
 
-A terminal method called inside a `tee` branch deadlocks.
-
 A stage panic inside a separately created pipeline returned by a `tee` branch does not cancel the outer pipeline.
 
 If every `tee` branch ignores its input and the upstream stage never emits, an unbounded source is not cancelled.

@@ -415,8 +415,8 @@ impl<T: Send + 'static> Pipelane<T> {
     /// With no branches the result is empty and upstream work is cancelled.
     /// A branch that closes its input stops receiving; the others continue.
     ///
-    /// Do not call a terminal method inside a branch: branches are built before
-    /// broadcasting starts, so the call deadlocks.
+    /// Terminal methods panic when called on a branch input or on stages built
+    /// from it: branches are built before broadcasting starts.
     ///
     /// ```
     /// use pipelane::{stream, Branch};
@@ -551,6 +551,15 @@ impl<T: Send + 'static> Pipelane<T> {
         }
     }
 
+    /// A terminal on a branch input would wait for a broadcaster that has not
+    /// started yet.
+    fn assert_not_branch_input(&self) {
+        assert!(
+            self.guard.is_some(),
+            "pipelane: a terminal method cannot be called on a tee branch input"
+        );
+    }
+
     /// Fold every output into an accumulator, then join all pipeline threads.
     ///
     /// ```
@@ -558,6 +567,7 @@ impl<T: Send + 'static> Pipelane<T> {
     /// assert_eq!(stream(vec![1, 2, 3]).reduce(0, |sum, x| sum + x), 6);
     /// ```
     pub fn reduce<A>(self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
+        self.assert_not_branch_input();
         let Pipelane {
             rx,
             handles,
@@ -635,6 +645,7 @@ impl<T: Send + 'static> Pipelane<T> {
     /// assert_eq!(stream(1..).first_n(3), vec![1, 2, 3]);
     /// ```
     pub fn first_n(self, n: usize) -> Vec<T> {
+        self.assert_not_branch_input();
         let Pipelane {
             rx,
             handles,
@@ -1223,5 +1234,34 @@ mod tests {
                 .count()
         });
         assert_eq!(count, 1_000);
+    }
+
+    #[test]
+    fn terminal_on_a_branch_input_panics_instead_of_deadlocking() {
+        let terminals: [fn(Pipelane<u32>) -> usize; 4] = [
+            |p| p.count(),
+            |p| p.to_vec().len(),
+            |p| p.first_n(1).len(),
+            |p| p.pipe(|x| x).count(),
+        ];
+        for terminal in terminals {
+            let payload = panics_within(move || {
+                let branch: Branch<u32, usize> = Box::new(move |p| stream(vec![terminal(p)]));
+                stream(0..10_u32).tee(vec![branch]).count()
+            });
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"pipelane: a terminal method cannot be called on a tee branch input")
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_on_a_separate_pipeline_inside_a_branch_is_allowed() {
+        let values = completes_within(|| {
+            let branch: Branch<u32, usize> = Box::new(|_| stream(vec![stream(0..5).count()]));
+            stream(vec![1_u32]).tee(vec![branch]).to_vec()
+        });
+        assert_eq!(values, vec![5]);
     }
 }
