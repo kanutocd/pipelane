@@ -14,7 +14,7 @@ For contributors and coding agents. Read `AGENTS.md` first; it wins where the tw
 ## Status
 
 - [X] Phase 1: harden `tee` and cancellation
-- [ ] Phase 2: ordered multi-lane stages
+- [X] Phase 2: ordered multi-lane stages
 - [ ] Phase 3: `Result` items
 - [ ] Phase 4: log fan-out example
 
