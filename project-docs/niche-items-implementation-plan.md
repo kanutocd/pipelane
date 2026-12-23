@@ -1,6 +1,6 @@
 # pipelane implementation plan: the four niche items
 
-For Ken · drafted 22 December 2026 against 0.4.0 · proposal, not yet implemented
+For Ken · drafted 22 December 2026 against 0.4.0 · completed in 0.5.0, kept as a record
 
 ## How to use this plan
 

@@ -18,4 +18,4 @@ Add configuration later, only if a real workload needs it.
 
 ## Known limitations
 
-If every `tee` branch ignores its input and the upstream stage never emits, an unbounded source is not cancelled.
+If every `tee` branch ignores its input and the upstream stage never emits, an unbounded source is not cancelled. The same applies to a `tee` nested inside a `tee` branch when the upstream stage emits once and then goes silent.

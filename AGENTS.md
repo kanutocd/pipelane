@@ -137,8 +137,8 @@ Read it before changing capacity, batching or spawn-failure behavior.
 
 Any change to cancellation must keep `tests/tee_combinations.rs` and `tests/cancel_stress.rs` passing.
 
-The plan for the next releases is `project-docs/niche-items-implementation-plan.md`. Read it
-before working on `tee`, cancellation, ordering or `Result` handling.
+`project-docs/niche-items-implementation-plan.md` is the completed plan behind 0.4.1 and 0.5.0.
+Read it before working on `tee`, cancellation, ordering or `Result` handling.
 
 ## Out of scope
 
