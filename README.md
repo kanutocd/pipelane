@@ -49,6 +49,16 @@ See the [crate documentation](https://docs.rs/pipelane) for method examples and 
 
 For practical application patterns, workload guidance, and trade-offs, see [Use cases](project-docs/use-cases.md).
 
+## Built with pipelane
+
+[pipelane-tools](https://github.com/kanutocd/pipelane-tools) is a set of parallel command-line tools for plain and gzip logs. It is a worked example of pipelane in a real program, using ordered and unordered multi-lane stages.
+
+| Tool      | Job                                              | Crate                                                     |
+|-----------|--------------------------------------------------|-----------------------------------------------------------|
+| `pl-cat`  | Decompress many files and print their lines      | [pipelane-cat](https://crates.io/crates/pipelane-cat)     |
+| `pl-grep` | Search plain and gzip files                      | [pipelane-grep](https://crates.io/crates/pipelane-grep)   |
+| `pl-stat` | Count, average and percentiles from log lines    | [pipelane-stat](https://crates.io/crates/pipelane-stat)   |
+
 ## Examples
 
 | File/path                  | What it is                                                                       | Command                                                                   |
